@@ -13,3 +13,9 @@
 .externalNativeBuild
 .cxx
 local.properties
+.kotlin/
+
+# 签名密钥：自用密钥，不进版本控制
+release.keystore
+*.jks
+keystore.properties

@@ -20,17 +20,56 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        androidResources {
+            localeFilters += listOf("zh", "en")
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("IKUNBRIDGE_KEYSTORE")
+                ?: rootProject.file("release.keystore").absolutePath
+            storeFile = file(keystorePath)
+            storePassword = System.getenv("IKUNBRIDGE_KEYSTORE_PWD") ?: ""
+            keyAlias = System.getenv("IKUNBRIDGE_KEY_ALIAS") ?: "ikunbridge"
+            keyPassword = System.getenv("IKUNBRIDGE_KEY_PWD") ?: ""
+            enableV1Signing = false
+            enableV2Signing = true
+            enableV3Signing = true
+            enableV4Signing = false
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfig = signingConfigs.getByName("release")
+        }
+        debug {
+            isMinifyEnabled = false
         }
     }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/*.kotlin_module",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/*.version",
+                "META-INF/androidx/**/LICENSE.txt",
+                "kotlin/**",
+                "**/*.proto"
+            )
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

@@ -1,21 +1,44 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# ===== 通用：保留泛型与注解 =====
+-keepattributes Signature, InnerClasses, EnclosingMethod
+-keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
+-keepattributes RuntimeVisibleTypeAnnotations
+-keepattributes AnnotationDefault
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# ===== 崩溃栈可读（行号必留，源文件名隐藏） =====
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# ===== Kotlin 协程 =====
+-dontwarn kotlinx.coroutines.debug.**
+-keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
+-keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+-keepclassmembers class kotlin.coroutines.SafeContinuation {
+    volatile <fields>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# ===== Compose runtime keep 由 AGP consumer-rules 自动注入 =====
+# 不要手写 @Composable keep，会抑制 R8 对未引用 Composable 的树摇
+
+# ===== Room：实体、Dao、Database、生成的 _Impl 必须保留 =====
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao class * { *; }
+-keepclassmembers class * {
+    @androidx.room.* <methods>;
+}
+-keep class com.ikunbridge.app.data.db.PhotoMetaEntity { *; }
+-keep class com.ikunbridge.app.data.db.SyncStateEntity { *; }
+-keep class com.ikunbridge.app.data.db.PhotoMetaDao { *; }
+-keep class com.ikunbridge.app.data.db.IkunBridgeDatabase { *; }
+-keep class com.ikunbridge.app.data.db.*_Impl { *; }
+
+# ===== ViewModel:R8 full mode 下默认构造器反射实例化需 keep =====
+-keep class com.ikunbridge.app.**.*ViewModel { <init>(...); }
+
+# ===== PTP socket:无反射、无序列化,可随便混淆 =====
+# Z30Client / PtpIp 等不需要 keep
+
+# ===== 抑制无关警告 =====
+-dontwarn org.jetbrains.annotations.**
+-dontwarn javax.annotation.**
+-dontwarn java.beans.**
