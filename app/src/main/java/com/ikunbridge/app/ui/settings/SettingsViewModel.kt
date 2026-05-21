@@ -1,0 +1,36 @@
+package com.ikunbridge.app.ui.settings
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.ikunbridge.app.IkunBridgeApp
+import com.ikunbridge.app.data.settings.AppSettings
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/**
+ * 设置页 ViewModel。
+ *
+ * 把 [com.ikunbridge.app.data.settings.SettingsRepository] 的 Flow 转成 StateFlow 给 UI 订阅，
+ * 并提供逐项 setter。
+ */
+class SettingsViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repo = (application as IkunBridgeApp).settingsRepository
+
+    val settings: StateFlow<AppSettings> = repo.settings.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = AppSettings.DEFAULT
+    )
+
+    fun setAutoSyncThumbs(value: Boolean) = viewModelScope.launch { repo.setAutoSyncThumbs(value) }
+    fun setWifiOnlySync(value: Boolean) = viewModelScope.launch { repo.setWifiOnlySync(value) }
+    fun setAutoDownloadOriginal(value: Boolean) = viewModelScope.launch { repo.setAutoDownloadOriginal(value) }
+    fun setKeepAliveNotif(value: Boolean) = viewModelScope.launch { repo.setKeepAliveNotif(value) }
+    fun setGridColumns(value: Int) = viewModelScope.launch { repo.setGridColumns(value) }
+    fun setDownloadTreeUri(uri: String?) = viewModelScope.launch { repo.setDownloadTreeUri(uri) }
+    fun setGpsTagging(value: Boolean) = viewModelScope.launch { repo.setGpsTagging(value) }
+}
