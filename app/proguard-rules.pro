@@ -32,8 +32,11 @@
 -keep class com.ikunbridge.app.data.db.IkunBridgeDatabase { *; }
 -keep class com.ikunbridge.app.data.db.*_Impl { *; }
 
-# ===== ViewModel:R8 full mode 下默认构造器反射实例化需 keep =====
--keep class com.ikunbridge.app.**.*ViewModel { <init>(...); }
+# ===== ViewModel:全成员保留 =====
+# 只 keep 构造器时,R8 会剔除 Kotlin 默认参数 $default 桥接,
+# 导致手势/异步回调里带默认参数的方法调用 NoSuchMethodError
+# (例:GalleryViewModel.setColumnCount 缩放手势闪退)
+-keep class com.ikunbridge.app.**.*ViewModel { *; }
 
 # ===== PTP socket:无反射、无序列化,可随便混淆 =====
 # Z30Client / PtpIp 等不需要 keep
