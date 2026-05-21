@@ -19,7 +19,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -84,6 +86,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         // 监听相机事件：拍照触发 ObjectAdded，自动入库 + 拉缩略图 + 可选自动下载
         viewModelScope.launch(Dispatchers.IO) {
             client.events.collect { event -> handleCameraEvent(event) }
+        }
+        // 订阅 DataStore：设置页改列数 → 同步到 _uiState.columnCount
+        viewModelScope.launch {
+            app.settingsRepository.settings
+                .map { it.gridColumns }
+                .distinctUntilChanged()
+                .collect { setColumnCount(it, fromDataStore = true) }
         }
         // 进屏自动对账一次
         loadGallery()
@@ -341,14 +350,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         client.disconnect()
     }
 
-    fun setColumnCount(n: Int) {
+    fun setColumnCount(n: Int, fromDataStore: Boolean = false) {
         val clamped = when {
             n <= 3 -> 3
             n <= 5 -> 5
             else -> 7
         }
-        if (clamped != _uiState.value.columnCount) {
-            _uiState.value = _uiState.value.copy(columnCount = clamped)
+        if (clamped == _uiState.value.columnCount) return
+        _uiState.value = _uiState.value.copy(columnCount = clamped)
+        // DataStore 来源不回写，避免循环（其实有上面的相等守卫也能拦，但显式更清晰）
+        if (!fromDataStore) {
+            viewModelScope.launch { app.settingsRepository.setGridColumns(clamped) }
         }
     }
 
