@@ -24,7 +24,11 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -78,6 +82,7 @@ class Z30Client(
 
     companion object {
         private const val TAG = "Z30Client"
+        private val FIRST_CAPTURE_DATE_LOGGED = AtomicBoolean(false)
     }
 
     private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -362,13 +367,47 @@ class Z30Client(
     suspend fun getInfo(handle: Int): ObjectInfo? {
         val r = cmd(PtpIp.OP_GetObjectInfo, intArrayOf(handle))
         if (r.code != PtpIp.RC_OK || r.data.size < 53) return null
-        val fmt = leShort(r.data, 4)
-        val size = (leInt(r.data, 8).toLong()) and 0xFFFFFFFFL
-        val flen = r.data[52].toInt() and 0xFF
-        val fname = if (flen > 0 && r.data.size >= 53 + flen * 2) {
-            String(r.data, 53, flen * 2, Charsets.UTF_16LE).trimEnd('\u0000')
+        val d = r.data
+        val fmt = leShort(d, 4)
+        val size = (leInt(d, 8).toLong()) and 0xFFFFFFFFL
+        val flen = d[52].toInt() and 0xFF
+        val fname = if (flen > 0 && d.size >= 53 + flen * 2) {
+            String(d, 53, flen * 2, Charsets.UTF_16LE).trimEnd('\u0000')
         } else ""
-        return ObjectInfo(handle, fmt, size, fname)
+        // ObjectInfo 可变部分布局：[52]=filenamelen(uint8), [53..53+flen*2)=filename(UCS-2),
+        // [53+flen*2]=capturedatelen(uint8), 紧随其后是 CaptureDate(UCS-2) "YYYYMMDDThhmmss[.s]"
+        val captureDateMillis = parseCaptureDate(d, 53 + flen * 2, fname)
+        return ObjectInfo(handle, fmt, size, fname, captureDateMillis)
+    }
+
+    private fun parseCaptureDate(d: ByteArray, lenOffset: Int, fname: String): Long? {
+        if (lenOffset < 0 || lenOffset >= d.size) return null
+        val cdlen = d[lenOffset].toInt() and 0xFF
+        if (cdlen == 0) return null
+        val strStart = lenOffset + 1
+        val strBytes = cdlen * 2
+        if (strStart + strBytes > d.size) {
+            log("getInfo: CaptureDate 越界 fname=$fname cdlen=$cdlen size=${d.size}")
+            return null
+        }
+        val raw = String(d, strStart, strBytes, Charsets.UTF_16LE).trimEnd('\u0000')
+        // 规范格式 YYYYMMDDThhmmss[.s]：长度 >=15 且第 9 个字符是 'T'。strip 掉可选 .s 后缀
+        if (raw.length < 15 || raw[8] != 'T') {
+            log("getInfo: CaptureDate 格式异常 '$raw' fname=$fname")
+            return null
+        }
+        val core = raw.substring(0, 15)
+        val ts = runCatching {
+            val sdf = SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US)
+            sdf.timeZone = TimeZone.getDefault()
+            sdf.parse(core)?.time
+        }.getOrNull()
+        if (ts == null) {
+            log("getInfo: CaptureDate 解析失败 '$raw' fname=$fname")
+        } else if (FIRST_CAPTURE_DATE_LOGGED.compareAndSet(false, true)) {
+            log("getInfo: 首次解析 CaptureDate raw='$raw' → $ts fname=$fname")
+        }
+        return ts
     }
 
     suspend fun getThumb(handle: Int): ByteArray? {

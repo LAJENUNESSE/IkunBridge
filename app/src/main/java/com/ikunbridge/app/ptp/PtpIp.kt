@@ -66,7 +66,8 @@ data class ObjectInfo(
     val handle: Int,
     val format: Int,
     val size: Long,
-    val filename: String
+    val filename: String,
+    val captureDateMillis: Long? = null
 ) {
     val isJpeg: Boolean get() = format == PtpIp.FMT_JPEG
     val isRaw: Boolean get() = format == PtpIp.FMT_RAW

@@ -61,9 +61,11 @@ class ThumbnailRepository(
             runCatching { dao.updateThumbPath(filename, sizeBytes, file.absolutePath) }
                 .onFailure { Log.w(TAG, "thumb 路径写 Room 失败 $key: ${it.message}") }
 
-            // 顺手从缩略图字节读 EXIF 拍摄时间写 Room，给 Gallery 按日期分组用
+            // 顺手从缩略图字节读 EXIF 拍摄时间作为降级写入：
+            // 主路径是 ObjectInfo.captureDateMillis（由 GalleryViewModel 入库时写入）。
+            // 只有 Room 中 exif_time_millis 仍为 NULL 时才补，避免覆盖更可靠的 PTP CaptureDate。
             readExifTimeMillis(fetched)?.let { ts ->
-                runCatching { dao.updateExifTime(filename, sizeBytes, ts) }
+                runCatching { dao.updateExifTimeIfNull(filename, sizeBytes, ts) }
                     .onFailure { Log.w(TAG, "exif 时间写 Room 失败 $key: ${it.message}") }
             }
             fetched
@@ -79,10 +81,9 @@ class ThumbnailRepository(
             if (file.exists() && file.length() > 0) {
                 runCatching { file.readBytes() }.getOrNull()?.also { bytes ->
                     l1.put(key, bytes)
-                    // 老缓存补读 EXIF 拍摄时间：在 T3 之前装机的照片 exif_time_millis=null，
-                    // 这里幂等 update 让它补全，UI 下次 Flow 推送就能正确按日期分组
+                    // 老缓存补 exifTimeMillis：仅当 Room 仍为 NULL 时才补（降级路径，不覆盖 CaptureDate）
                     readExifTimeMillis(bytes)?.let { ts ->
-                        runCatching { dao.updateExifTime(filename, sizeBytes, ts) }
+                        runCatching { dao.updateExifTimeIfNull(filename, sizeBytes, ts) }
                     }
                 }
             } else null

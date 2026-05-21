@@ -132,7 +132,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             filename = info.filename,
             sizeBytes = info.size,
             currentHandle = handle,
-            exifTimeMillis = null,
+            exifTimeMillis = info.captureDateMillis,
             cachedThumbPath = null,
             downloadedUri = null,
             firstSeenAt = now,
@@ -266,7 +266,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         filename = info.filename,
                         sizeBytes = info.size,
                         currentHandle = handle,
-                        exifTimeMillis = null,
+                        exifTimeMillis = info.captureDateMillis,
                         cachedThumbPath = null,
                         downloadedUri = null,
                         firstSeenAt = runStartTs,
@@ -278,8 +278,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     thumbFetched++
                 } else {
                     // 老照片：攒批，对账末尾一次性 upsertAll
+                    // 老缓存补 exifTimeMillis：Room 还没有但本次解析出 CaptureDate → 用 PTP 解析值补全
+                    val patchedExifTime = existing.exifTimeMillis ?: info.captureDateMillis
                     toUpdate.add(existing.copy(
                         currentHandle = handle,
+                        exifTimeMillis = patchedExifTime,
                         lastSyncedAt = runStartTs,
                         inCameraNow = true
                     ))

@@ -32,6 +32,9 @@ interface PhotoMetaDao {
     @Query("UPDATE photo_meta SET exif_time_millis = :ts WHERE filename = :name AND size_bytes = :size")
     suspend fun updateExifTime(name: String, size: Long, ts: Long)
 
+    @Query("UPDATE photo_meta SET exif_time_millis = :ts WHERE filename = :name AND size_bytes = :size AND exif_time_millis IS NULL")
+    suspend fun updateExifTimeIfNull(name: String, size: Long, ts: Long)
+
     @Query("UPDATE photo_meta SET downloaded_uri = :uri WHERE filename = :name AND size_bytes = :size")
     suspend fun updateDownloadedUri(name: String, size: Long, uri: String)
 }
