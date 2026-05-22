@@ -67,8 +67,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
 
-    /** 解码后的 ImageBitmap 缓存，避免重复 decode。key = "filename_size"。 */
-    private val bitmapCache = HashMap<String, ImageBitmap>()
+    /** 解码后的 ImageBitmap 缓存：accessOrder LRU，上限 [MAX_CACHED_BITMAPS] 条。
+     *  原裸 HashMap 无界，长时间浏览会持续增长直到 GC 抖动或 OOM。 */
+    private val bitmapCache = object : LinkedHashMap<String, ImageBitmap>(
+        /* initialCapacity = */ MAX_CACHED_BITMAPS, /* loadFactor = */ 0.75f, /* accessOrder = */ true
+    ) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>): Boolean =
+            size > MAX_CACHED_BITMAPS
+    }
     private val bitmapCacheMutex = Mutex()
 
     /** 同一时刻只跑一次对账。 */
@@ -513,5 +519,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private const val THUMB_FLUSH_BATCH_SIZE = 20
         private const val THUMB_FLUSH_INTERVAL_MS = 200L
         private const val PROGRESS_EMIT_INTERVAL_MS = 150L
+        // 列表可见 ~18 张 + 上下预取 ~60 张，3× 缓冲
+        private const val MAX_CACHED_BITMAPS = 200
     }
 }
