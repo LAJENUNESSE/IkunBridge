@@ -6,7 +6,9 @@ import android.util.LruCache
 import androidx.exifinterface.media.ExifInterface
 import com.ikunbridge.app.data.db.PhotoMetaDao
 import com.ikunbridge.app.ptp.Z30Client
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -25,7 +27,8 @@ import java.util.TimeZone
 class ThumbnailRepository(
     context: Context,
     private val client: Z30Client,
-    private val dao: PhotoMetaDao
+    private val dao: PhotoMetaDao,
+    private val scope: CoroutineScope
 ) {
     private val l1: LruCache<String, ByteArray> = LruCache(L1_CAPACITY)
     private val thumbDir: File = File(context.cacheDir, "thumbs").apply { mkdirs() }
@@ -55,18 +58,21 @@ class ThumbnailRepository(
             val fetched = client.getThumb(handle) ?: return@withContext null
             if (fetched.isEmpty()) return@withContext null
 
-            runCatching { file.writeBytes(fetched) }
-                .onFailure { Log.w(TAG, "thumb 落盘失败 $key: ${it.message}") }
+            // 网络字节立即 L1.put 让上层早 decode；落盘 / Room 写 / EXIF 解析转异步 fire-and-forget。
+            // 异步失败仅 Log.w，下次冷启动 L2 miss 会重拉一次 PTP。
             l1.put(key, fetched)
-            runCatching { dao.updateThumbPath(filename, sizeBytes, file.absolutePath) }
-                .onFailure { Log.w(TAG, "thumb 路径写 Room 失败 $key: ${it.message}") }
-
-            // 顺手从缩略图字节读 EXIF 拍摄时间作为降级写入：
-            // 主路径是 ObjectInfo.captureDateMillis（由 GalleryViewModel 入库时写入）。
-            // 只有 Room 中 exif_time_millis 仍为 NULL 时才补，避免覆盖更可靠的 PTP CaptureDate。
-            readExifTimeMillis(fetched)?.let { ts ->
-                runCatching { dao.updateExifTimeIfNull(filename, sizeBytes, ts) }
-                    .onFailure { Log.w(TAG, "exif 时间写 Room 失败 $key: ${it.message}") }
+            scope.launch {
+                runCatching { file.writeBytes(fetched) }
+                    .onFailure { Log.w(TAG, "thumb 落盘失败 $key: ${it.message}") }
+                runCatching { dao.updateThumbPath(filename, sizeBytes, file.absolutePath) }
+                    .onFailure { Log.w(TAG, "thumb 路径写 Room 失败 $key: ${it.message}") }
+                // 顺手从缩略图字节读 EXIF 拍摄时间作为降级写入：
+                // 主路径是 ObjectInfo.captureDateMillis（由 GalleryViewModel 入库时写入）。
+                // 只有 Room 中 exif_time_millis 仍为 NULL 时才补，避免覆盖更可靠的 PTP CaptureDate。
+                readExifTimeMillis(fetched)?.let { ts ->
+                    runCatching { dao.updateExifTimeIfNull(filename, sizeBytes, ts) }
+                        .onFailure { Log.w(TAG, "exif 时间写 Room 失败 $key: ${it.message}") }
+                }
             }
             fetched
         }

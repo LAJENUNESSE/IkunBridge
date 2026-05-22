@@ -37,6 +37,9 @@ class IkunBridgeApp : Application() {
     lateinit var locationProvider: LocationProvider
         private set
 
+    /** 进程级 IO scope：fire-and-forget 的磁盘/DB 写入挂这里，避免占 UI 协程。 */
+    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onCreate() {
@@ -47,7 +50,8 @@ class IkunBridgeApp : Application() {
         thumbnailRepository = ThumbnailRepository(
             context = applicationContext,
             client = cameraClient,
-            dao = database.photoMetaDao()
+            dao = database.photoMetaDao(),
+            scope = applicationScope
         )
         locationProvider = LocationProvider(applicationContext)
         downloadRepository = DownloadRepository(
