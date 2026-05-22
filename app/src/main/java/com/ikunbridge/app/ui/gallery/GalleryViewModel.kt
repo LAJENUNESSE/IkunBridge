@@ -1,7 +1,6 @@
 package com.ikunbridge.app.ui.gallery
 
 import android.app.Application
-import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -9,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ikunbridge.app.IkunBridgeApp
 import com.ikunbridge.app.data.db.PhotoMetaEntity
+import com.ikunbridge.app.image.decodeSampledBitmap
 import com.ikunbridge.app.ptp.ConnectionState
 import com.ikunbridge.app.ptp.ObjectInfo
 import com.ikunbridge.app.ptp.PtpEvent
@@ -76,6 +76,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             size > MAX_CACHED_BITMAPS
     }
     private val bitmapCacheMutex = Mutex()
+
+    /** 缩略图解码目标像素，按 屏宽 / 当前列数 算。setColumnCount 时同步更新。 */
+    @Volatile private var thumbTargetPx: Int =
+        (application.resources.displayMetrics.widthPixels / 3).coerceAtLeast(MIN_THUMB_TARGET_PX)
 
     /** 同一时刻只跑一次对账。 */
     private val syncMutex = Mutex()
@@ -222,7 +226,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             if (alreadyCached) return@forEach
             viewModelScope.launch(Dispatchers.IO) {
                 val bytes = thumbs.peekCached(e.filename, e.sizeBytes) ?: return@launch
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@launch
+                val bmp = decodeSampledBitmap(bytes, thumbTargetPx, thumbTargetPx, preferRgb565 = true)
+                    ?: return@launch
                 val ib = bmp.asImageBitmap()
                 bitmapCacheMutex.withLock { bitmapCache[key] = ib }
                 thumbResultChannel.send(ThumbDecodeResult(key, ib))
@@ -414,6 +419,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         if (clamped == _uiState.value.columnCount) return
         _uiState.value = _uiState.value.copy(columnCount = clamped)
+        thumbTargetPx = (app.resources.displayMetrics.widthPixels / clamped).coerceAtLeast(MIN_THUMB_TARGET_PX)
         // DataStore 来源不回写，避免循环（其实有上面的相等守卫也能拦，但显式更清晰）
         if (!fromDataStore) {
             viewModelScope.launch { app.settingsRepository.setGridColumns(clamped) }
@@ -521,5 +527,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private const val PROGRESS_EMIT_INTERVAL_MS = 150L
         // 列表可见 ~18 张 + 上下预取 ~60 张，3× 缓冲
         private const val MAX_CACHED_BITMAPS = 200
+        // 缩略图采样目标下限：避免极端窄屏或 columnCount 异常导致解码到几像素
+        private const val MIN_THUMB_TARGET_PX = 100
     }
 }

@@ -1,13 +1,13 @@
 package com.ikunbridge.app.ui.detail
 
 import android.app.Application
-import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ikunbridge.app.IkunBridgeApp
 import com.ikunbridge.app.data.download.DownloadRepository
+import com.ikunbridge.app.image.decodeSampledBitmap
 import com.ikunbridge.app.ptp.ObjectInfo
 import com.ikunbridge.app.ptp.PtpIp
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +34,9 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
     private val downloader = app.downloadRepository
     private val thumbs = app.thumbnailRepository
 
+    private val screenWidthPx: Int = application.resources.displayMetrics.widthPixels
+    private val screenHeightPx: Int = application.resources.displayMetrics.heightPixels
+
     private val _uiState = MutableStateFlow(DetailUiState())
     val uiState: StateFlow<DetailUiState> = _uiState.asStateFlow()
 
@@ -51,14 +54,16 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
                 // 先用缓存缩略图占位（共享元素过渡期间避免空白），再异步拉大图
                 val thumbBitmap = if (info != null && info.filename.isNotBlank() && info.size > 0) {
                     thumbs.peekCached(info.filename, info.size)?.let { bytes ->
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        decodeSampledBitmap(bytes, THUMB_PLACEHOLDER_PX, THUMB_PLACEHOLDER_PX, preferRgb565 = true)
+                            ?.asImageBitmap()
                     }
                 } else null
 
                 // 先查相邻图预取缓存：命中则跳过网络，直接 decode 并显示
                 val cachedBytes = PreviewByteCache.get(handle)
                 if (cachedBytes != null && cachedBytes.isNotEmpty()) {
-                    val cachedBmp = BitmapFactory.decodeByteArray(cachedBytes, 0, cachedBytes.size)?.asImageBitmap()
+                    val cachedBmp = decodeSampledBitmap(cachedBytes, screenWidthPx, screenHeightPx)
+                        ?.asImageBitmap()
                     _uiState.value = _uiState.value.copy(
                         info = info,
                         thumbnail = thumbBitmap,
@@ -81,7 +86,7 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
                 if (previewData != null && previewData.isNotEmpty()) {
                     // 回写 cache 给翻页快速命中（无论哪一级降级成功都写）
                     PreviewByteCache.put(handle, previewData)
-                    val bmp = BitmapFactory.decodeByteArray(previewData, 0, previewData.size)
+                    val bmp = decodeSampledBitmap(previewData, screenWidthPx, screenHeightPx)
                     if (bmp != null) {
                         _uiState.value = _uiState.value.copy(
                             preview = bmp.asImageBitmap(),
@@ -134,5 +139,10 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
         bytes >= 1024 * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024))
         bytes >= 1024 -> "%.0f KB".format(bytes / 1024.0)
         else -> "$bytes B"
+    }
+
+    private companion object {
+        // 占位缩略图采样目标（共享元素转场期短暂显示，被大图覆盖前不需要全分辨率）
+        const val THUMB_PLACEHOLDER_PX = 256
     }
 }
