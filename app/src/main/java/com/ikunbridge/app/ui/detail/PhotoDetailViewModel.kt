@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 
 data class DetailUiState(
     val info: ObjectInfo? = null,
+    val thumbnail: ImageBitmap? = null,
     val preview: ImageBitmap? = null,
     val isLoadingPreview: Boolean = true,
     val isDownloading: Boolean = false,
@@ -30,6 +31,7 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
     private val app = application as IkunBridgeApp
     private val client = app.cameraClient
     private val downloader = app.downloadRepository
+    private val thumbs = app.thumbnailRepository
 
     private val _uiState = MutableStateFlow(DetailUiState())
     val uiState: StateFlow<DetailUiState> = _uiState.asStateFlow()
@@ -38,9 +40,18 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val info = client.getInfo(handle)
-                _uiState.value = _uiState.value.copy(info = info)
+                // 先用缓存缩略图占位（共享元素过渡期间避免空白），再异步拉大图
+                val thumbBitmap = if (info != null && info.filename.isNotBlank() && info.size > 0) {
+                    thumbs.peekCached(info.filename, info.size)?.let { bytes ->
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }
+                } else null
+                _uiState.value = _uiState.value.copy(
+                    info = info,
+                    thumbnail = thumbBitmap,
+                    isLoadingPreview = true
+                )
 
-                _uiState.value = _uiState.value.copy(isLoadingPreview = true)
                 val previewData = client.getLssImage(handle, PtpIp.LSS_FULL_HD)
                     ?: client.getLargeThumb(handle)
                     ?: client.getThumb(handle)

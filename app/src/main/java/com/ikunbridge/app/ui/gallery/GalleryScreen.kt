@@ -2,6 +2,19 @@ package com.ikunbridge.app.ui.gallery
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +47,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -48,12 +63,16 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -63,6 +82,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ikunbridge.app.navigation.LocalNavAnimatedContentScope
+import com.ikunbridge.app.navigation.LocalSharedTransitionScope
+import com.ikunbridge.app.ui.theme.Motion
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -81,6 +104,15 @@ fun GalleryScreen(
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    // 首次加载 staggered 动画状态:rememberSaveable 保住进程重建后不重做
+    var hasAnimatedFirstLoad by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(ui.photos.isNotEmpty()) {
+        if (ui.photos.isNotEmpty() && !hasAnimatedFirstLoad) {
+            // 前 16 张 × 60ms = 960ms 触发期 + standard(300ms) 收尾,留点冗余
+            delay(1500L)
+            hasAnimatedFirstLoad = true
+        }
+    }
 
     LaunchedEffect(ui.transientMessage) {
         val msg = ui.transientMessage ?: return@LaunchedEffect
@@ -90,52 +122,83 @@ fun GalleryScreen(
 
     BackHandler(enabled = ui.selectionMode) { viewModel.exitSelection() }
 
+    // 多选下载二次确认 Dialog,避免误点
+    var showDownloadConfirm by remember { mutableStateOf(false) }
+    if (showDownloadConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDownloadConfirm = false },
+            title = { Text("确认下载") },
+            text = { Text("将下载已选 ${ui.selectedHandles.size} 张照片到相册,大文件可能耗时较长。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDownloadConfirm = false
+                    viewModel.downloadSelected()
+                }) { Text("下载") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDownloadConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
     Scaffold(
         topBar = {
-            if (ui.selectionMode) {
-                SelectionTopBar(
-                    count = ui.selectedHandles.size,
-                    onExit = { viewModel.exitSelection() },
-                    onSelectAll = { viewModel.selectAll() },
-                    onDownload = { viewModel.downloadSelected() }
-                )
-            } else {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text("相册", style = MaterialTheme.typography.titleLarge)
-                            if (ui.storageText.isNotEmpty()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        Icons.Filled.SdStorage,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = " ${ui.storageText}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+            // 多选模式 ↔ 普通模式：滑入/滑出 + 淡入/淡出
+            AnimatedContent(
+                targetState = ui.selectionMode,
+                transitionSpec = {
+                    (slideInVertically(tween(Motion.Standard, easing = Motion.EmphasizedDecelerate)) { -it } +
+                        fadeIn(tween(Motion.Standard))) togetherWith
+                        (slideOutVertically(tween(Motion.Fast, easing = Motion.EmphasizedAccelerate)) { -it } +
+                            fadeOut(tween(Motion.Fast)))
+                },
+                label = "topBarSwap"
+            ) { selectionMode ->
+                if (selectionMode) {
+                    SelectionTopBar(
+                        count = ui.selectedHandles.size,
+                        onExit = { viewModel.exitSelection() },
+                        onSelectAll = { viewModel.selectAll() },
+                        onDownload = { showDownloadConfirm = true }
+                    )
+                } else {
+                    TopAppBar(
+                        title = {
+                            Column {
+                                Text("相册", style = MaterialTheme.typography.titleLarge)
+                                if (ui.storageText.isNotEmpty()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Filled.SdStorage,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = " ${ui.storageText}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
+                        },
+                        actions = {
+                            IconButton(onClick = { viewModel.loadGallery() }) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+                            }
+                            IconButton(onClick = onSettingsClick) {
+                                Icon(Icons.Filled.Settings, contentDescription = "设置")
+                            }
+                            TextButton(onClick = {
+                                viewModel.disconnect()
+                                onDisconnected()
+                            }) {
+                                Text("断开")
+                            }
                         }
-                    },
-                    actions = {
-                        IconButton(onClick = { viewModel.loadGallery() }) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "刷新")
-                        }
-                        IconButton(onClick = onSettingsClick) {
-                            Icon(Icons.Filled.Settings, contentDescription = "设置")
-                        }
-                        TextButton(onClick = {
-                            viewModel.disconnect()
-                            onDisconnected()
-                        }) {
-                            Text("断开")
-                        }
-                    }
-                )
+                    )
+                }
             }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -220,6 +283,7 @@ fun GalleryScreen(
                             columnCount = effectiveColumns,
                             selectionMode = ui.selectionMode,
                             selectedHandles = ui.selectedHandles,
+                            hasAnimatedFirstLoad = hasAnimatedFirstLoad,
                             onPhotoClick = { handle ->
                                 if (ui.selectionMode) viewModel.toggleSelection(handle)
                                 else onPhotoClick(handle)
@@ -241,22 +305,38 @@ fun GalleryScreen(
 private fun ProgressBanner(text: String, fraction: Float?) {
     Column(modifier = Modifier.fillMaxWidth()) {
         if (fraction != null) {
+            // 进度数值平滑过渡，避免每次 fraction 变更时阶跃
+            val animatedFraction by animateFloatAsState(
+                targetValue = fraction.coerceIn(0f, 1f),
+                animationSpec = tween(durationMillis = Motion.Fast),
+                label = "progressFraction"
+            )
             LinearProgressIndicator(
-                progress = { fraction.coerceIn(0f, 1f) },
+                progress = { animatedFraction },
                 modifier = Modifier.fillMaxWidth()
             )
         } else {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
         if (text.isNotEmpty()) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            // 文字变化时"翻页"过渡：新文字从下方滑入 + 淡入，旧文字向上滑出 + 淡出
+            AnimatedContent(
+                targetState = text,
+                transitionSpec = {
+                    (slideInVertically(tween(Motion.Fast)) { it } + fadeIn(tween(Motion.Fast))) togetherWith
+                        (slideOutVertically(tween(Motion.Fast)) { -it } + fadeOut(tween(Motion.Fast)))
+                },
+                label = "progressText",
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-            )
+            ) { current ->
+                Text(
+                    text = current,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -268,6 +348,7 @@ private fun PhotoGrid(
     columnCount: Int,
     selectionMode: Boolean,
     selectedHandles: Set<Int>,
+    hasAnimatedFirstLoad: Boolean,
     onPhotoClick: (Int) -> Unit,
     onPhotoLongClick: (Int) -> Unit,
     onZoomIn: () -> Unit,
@@ -276,36 +357,40 @@ private fun PhotoGrid(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            // Initial pass 父节点必然先收到事件，子节点 combinedClickable 截不走多指手势
+            // 参考小米相册:onScale 期间只累计 scaleFactor,onScaleEnd(两指松开)才执行列数变化。
+            // 一次完整缩放手势 = 0 或 1 次列数变化,避免持续手指移动触发多次重排。
+            // Initial pass 父节点先收到事件;2 指出现时 consume,阻断 LazyGrid 同时滚动。
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     var baseDistance = 0f
+                    var lastRatio = 1f
+                    var inGesture = false
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.size >= 2) {
+                            event.changes.forEach { it.consume() }
                             val a = pressed[0].position
                             val b = pressed[1].position
                             val dx = a.x - b.x
                             val dy = a.y - b.y
                             val dist = sqrt(dx * dx + dy * dy)
-                            if (baseDistance == 0f) {
+                            if (!inGesture) {
+                                inGesture = true
                                 baseDistance = dist
-                            } else if (dist > 0f) {
-                                val ratio = dist / baseDistance
-                                when {
-                                    ratio > 1.3f -> {
-                                        onZoomIn()
-                                        baseDistance = dist
-                                    }
-                                    ratio < 0.77f -> {
-                                        onZoomOut()
-                                        baseDistance = dist
-                                    }
-                                }
+                                lastRatio = 1f
+                            } else if (baseDistance > 0f && dist > 0f) {
+                                lastRatio = dist / baseDistance
                             }
-                        } else {
+                        } else if (inGesture) {
+                            // 手势结束:用最终 ratio 决定方向。阈值 ±25%(类似双击+一次档位)
+                            when {
+                                lastRatio > 1.25f -> onZoomIn()
+                                lastRatio < 0.8f -> onZoomOut()
+                            }
+                            inGesture = false
                             baseDistance = 0f
+                            lastRatio = 1f
                         }
                     }
                 }
@@ -313,6 +398,12 @@ private fun PhotoGrid(
     ) {
         // 按日期分组（photos 已由 DAO 按 exif_time DESC, first_seen_at DESC 排序）
         val grouped = remember(photos) { groupByDate(photos) }
+        // 全局 index：用于首次加载 staggered 动画的延迟计算
+        val handleToIndex = remember(photos) {
+            val map = HashMap<Int, Int>(photos.size)
+            photos.forEachIndexed { idx, p -> map[p.handle] = idx }
+            map
+        }
         LazyVerticalGrid(
             columns = GridCells.Fixed(columnCount),
             contentPadding = PaddingValues(4.dp),
@@ -321,15 +412,27 @@ private fun PhotoGrid(
         ) {
             grouped.forEach { (label, group) ->
                 item(span = { GridItemSpan(maxLineSpan) }, key = "header-$label") {
-                    DateHeader(label)
+                    DateHeader(
+                        label = label,
+                        modifier = Modifier.animateItem(
+                            placementSpec = tween(durationMillis = Motion.Standard, easing = Motion.Emphasized)
+                        )
+                    )
                 }
                 items(group, key = { it.handle }) { photo ->
+                    val idx = handleToIndex[photo.handle] ?: 0
+                    val needsStagger = !hasAnimatedFirstLoad && idx < 16
                     PhotoThumbnail(
                         photo = photo,
                         selected = photo.handle in selectedHandles,
                         selectionMode = selectionMode,
                         onClick = { onPhotoClick(photo.handle) },
-                        onLongClick = { onPhotoLongClick(photo.handle) }
+                        onLongClick = { onPhotoLongClick(photo.handle) },
+                        modifier = Modifier.animateItem(
+                            placementSpec = tween(durationMillis = Motion.Standard, easing = Motion.Emphasized)
+                        ),
+                        initialVisible = !needsStagger,
+                        staggeredDelayMs = if (needsStagger) idx * 60L else 0L
                     )
                 }
             }
@@ -374,10 +477,10 @@ private fun Calendar.cloneAsDay(): Long = (clone() as Calendar).apply {
 }.timeInMillis
 
 @Composable
-private fun DateHeader(label: String) {
+private fun DateHeader(label: String, modifier: Modifier = Modifier) {
     Text(
         text = label,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
         style = MaterialTheme.typography.titleMedium,
@@ -385,17 +488,108 @@ private fun DateHeader(label: String) {
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
 @Composable
 private fun PhotoThumbnail(
     photo: PhotoItem,
     selected: Boolean,
     selectionMode: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    initialVisible: Boolean = true,
+    staggeredDelayMs: Long = 0L
+) {
+    // 共享元素 modifier:从 CompositionLocal 拿 scope,构建 sharedElement modifier 应用到 Image
+    val sharedScope = LocalSharedTransitionScope.current
+    val animScope = LocalNavAnimatedContentScope.current
+    val sharedImageMod = if (sharedScope != null && animScope != null) {
+        with(sharedScope) {
+            Modifier.sharedElement(
+                sharedContentState = rememberSharedContentState(key = "photo-${photo.handle}"),
+                animatedVisibilityScope = animScope
+            )
+        }
+    } else Modifier
+
+    // 常态(已过首次加载)直接渲染,跳过 graphicsLayer/animator 开销。
+    // 仅首次加载的前 N 张需要 staggered 淡入,这部分单独走 StaggeredEnterWrapper。
+    if (initialVisible) {
+        ThumbnailContent(
+            photo = photo,
+            selected = selected,
+            selectionMode = selectionMode,
+            onClick = onClick,
+            onLongClick = onLongClick,
+            sharedImageMod = sharedImageMod,
+            modifier = modifier
+        )
+    } else {
+        StaggeredEnterWrapper(
+            staggeredDelayMs = staggeredDelayMs,
+            modifier = modifier
+        ) {
+            ThumbnailContent(
+                photo = photo,
+                selected = selected,
+                selectionMode = selectionMode,
+                onClick = onClick,
+                onLongClick = onLongClick,
+                sharedImageMod = sharedImageMod,
+                modifier = Modifier
+            )
+        }
+    }
+}
+
+/**
+ * 首次加载用:延迟 staggeredDelayMs 后淡入 + 上移到位。
+ * 一旦 visible=true 后 alpha/translationY 不再变化,Compose 的 animator 自然停摆。
+ */
+@Composable
+private fun StaggeredEnterWrapper(
+    staggeredDelayMs: Long,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (staggeredDelayMs > 0L) delay(staggeredDelayMs)
+        visible = true
+    }
+    val alpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = Motion.Standard, easing = Motion.EmphasizedDecelerate),
+        label = "thumbAlpha"
+    )
+    val translationY by animateFloatAsState(
+        targetValue = if (visible) 0f else 40f,
+        animationSpec = tween(durationMillis = Motion.Standard, easing = Motion.EmphasizedDecelerate),
+        label = "thumbTranslateY"
+    )
+    Box(
+        modifier = modifier.graphicsLayer {
+            this.alpha = alpha
+            this.translationY = translationY
+        }
+    ) {
+        content()
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
+@Composable
+private fun ThumbnailContent(
+    photo: PhotoItem,
+    selected: Boolean,
+    selectionMode: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    sharedImageMod: Modifier,
+    modifier: Modifier = Modifier
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .aspectRatio(1f)
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
@@ -405,43 +599,70 @@ private fun PhotoThumbnail(
             ),
         contentAlignment = Alignment.Center
     ) {
-        if (photo.thumbnail != null) {
-            Image(
-                bitmap = photo.thumbnail,
-                contentDescription = photo.info.filename,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-        } else {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    strokeWidth = 2.dp
+        // 缩略图占位 → 实际位图的淡入过渡。
+        // sharedImageMod 挂在 Crossfade 外层,与 Detail 端层级对称(都是 Crossfade 接 sharedMod),
+        // 避免 morph 时两端 bounds 计算不对齐导致退出"闪一下"。
+        Crossfade(
+            targetState = photo.thumbnail,
+            animationSpec = tween(durationMillis = Motion.Standard),
+            modifier = sharedImageMod.fillMaxSize(),
+            label = "thumbCrossfade"
+        ) { bitmap ->
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = photo.info.filename,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
                 )
-                Text(
-                    text = photo.info.filename,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                )
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        text = photo.info.filename,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
             }
         }
 
-        if (selectionMode && selected) {
+        // 选中态遮罩与圆圈:进入/退出动画
+        AnimatedVisibility(
+            visible = selectionMode && selected,
+            enter = fadeIn(tween(Motion.Fast)),
+            exit = fadeOut(tween(Motion.Fast)),
+            modifier = Modifier.fillMaxSize()
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.35f))
             )
+        }
+        AnimatedVisibility(
+            visible = selectionMode && selected,
+            enter = scaleIn(tween(Motion.Standard, easing = Motion.EmphasizedDecelerate), initialScale = 0f)
+                + fadeIn(tween(Motion.Fast)),
+            exit = scaleOut(tween(Motion.Fast), targetScale = 0f) + fadeOut(tween(Motion.Fast)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(4.dp)
+        ) {
             Icon(
                 imageVector = Icons.Filled.CheckCircle,
                 contentDescription = "已选中",
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(22.dp)
+                modifier = Modifier.size(22.dp)
             )
         }
     }

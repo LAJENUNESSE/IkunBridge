@@ -1,5 +1,13 @@
 package com.ikunbridge.app.ui.connection
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ikunbridge.app.ptp.ConnectionState
+import com.ikunbridge.app.ui.theme.Motion
 
 /**
  * 连接相机页面。
@@ -117,22 +126,45 @@ private fun StatusCard(ui: ConnectionUiState) {
             modifier = Modifier.padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // 状态图标：spinner ↔ 圆点 的切换动画
             Box(modifier = Modifier.size(56.dp), contentAlignment = Alignment.Center) {
-                if (ui.connection == ConnectionState.CONNECTING) {
-                    CircularProgressIndicator(strokeWidth = 4.dp)
-                } else {
-                    StatusDot(color = color)
+                AnimatedContent(
+                    targetState = ui.connection,
+                    transitionSpec = {
+                        (scaleIn(tween(Motion.Standard), initialScale = 0.6f) + fadeIn(tween(Motion.Standard))) togetherWith
+                            (scaleOut(tween(Motion.Fast), targetScale = 0.6f) + fadeOut(tween(Motion.Fast)))
+                    },
+                    label = "statusIcon"
+                ) { state ->
+                    if (state == ConnectionState.CONNECTING) {
+                        CircularProgressIndicator(strokeWidth = 4.dp)
+                    } else {
+                        StatusDot(color = color)
+                    }
                 }
             }
 
-            Text(
-                text = label,
-                style = MaterialTheme.typography.headlineSmall,
-                color = color,
-                fontWeight = FontWeight.SemiBold
-            )
+            // 状态标签：文字与颜色的切换动画
+            AnimatedContent(
+                targetState = label,
+                transitionSpec = {
+                    fadeIn(tween(Motion.Standard)) togetherWith fadeOut(tween(Motion.Fast))
+                },
+                label = "statusLabel"
+            ) { current ->
+                Text(
+                    text = current,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = color,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
 
-            if (ui.connection == ConnectionState.CONNECTED && ui.cameraName.isNotBlank()) {
+            AnimatedVisibility(
+                visible = ui.connection == ConnectionState.CONNECTED && ui.cameraName.isNotBlank(),
+                enter = fadeIn(tween(Motion.Standard)),
+                exit = fadeOut(tween(Motion.Fast))
+            ) {
                 Text(
                     text = "型号：${ui.cameraName}",
                     style = MaterialTheme.typography.bodyLarge,
@@ -140,9 +172,13 @@ private fun StatusCard(ui: ConnectionUiState) {
                 )
             }
 
-            if (ui.errorMessage != null) {
+            AnimatedVisibility(
+                visible = ui.errorMessage != null,
+                enter = fadeIn(tween(Motion.Standard)),
+                exit = fadeOut(tween(Motion.Fast))
+            ) {
                 Text(
-                    text = ui.errorMessage,
+                    text = ui.errorMessage ?: "",
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.error
                 )

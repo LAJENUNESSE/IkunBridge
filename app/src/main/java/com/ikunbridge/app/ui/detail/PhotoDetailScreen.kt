@@ -1,5 +1,9 @@
 package com.ikunbridge.app.ui.detail
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,21 +28,27 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ikunbridge.app.navigation.LocalNavAnimatedContentScope
+import com.ikunbridge.app.navigation.LocalSharedTransitionScope
+import com.ikunbridge.app.ui.theme.Motion
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun PhotoDetailScreen(
     handle: Int,
@@ -46,123 +56,155 @@ fun PhotoDetailScreen(
     viewModel: PhotoDetailViewModel = viewModel()
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
+    val sharedScope = LocalSharedTransitionScope.current
+    val animScope = LocalNavAnimatedContentScope.current
 
     LaunchedEffect(handle) {
         viewModel.loadPhoto(handle)
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(ui.info?.filename ?: "照片详情") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
-                )
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+    // 入场动画状态:TopBar 从屏幕上方滑入、底部栏从屏幕下方滑入。
+    // 共享元素动画期间(~Motion.Slow),它们用 translationY 同时弹入。
+    var chromeVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { chromeVisible = true }
+    val topOffset by animateFloatAsState(
+        targetValue = if (chromeVisible) 0f else -300f,
+        animationSpec = tween(durationMillis = Motion.Slow, easing = Motion.EmphasizedDecelerate),
+        label = "topBarOffset"
+    )
+    val bottomOffset by animateFloatAsState(
+        targetValue = if (chromeVisible) 0f else 300f,
+        animationSpec = tween(durationMillis = Motion.Slow, easing = Motion.EmphasizedDecelerate),
+        label = "bottomBarOffset"
+    )
+    val chromeAlpha by animateFloatAsState(
+        targetValue = if (chromeVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = Motion.Standard),
+        label = "chromeAlpha"
+    )
+
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
+        // 预览区域:占满整个屏幕作为背景层,共享元素的 morph 在这里"展开"
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
         ) {
-            // 预览区域
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-                contentAlignment = Alignment.Center
-            ) {
-                when {
-                    ui.isLoadingPreview -> {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.height(12.dp))
-                            Text("加载预览...", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    ui.preview != null -> {
-                        Image(
-                            bitmap = ui.preview!!,
-                            contentDescription = ui.info?.filename,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit
+            val displayBitmap = ui.preview ?: ui.thumbnail
+            if (displayBitmap != null) {
+                val sharedMod = if (sharedScope != null && animScope != null) {
+                    with(sharedScope) {
+                        Modifier.sharedElement(
+                            sharedContentState = rememberSharedContentState(key = "photo-$handle"),
+                            animatedVisibilityScope = animScope
                         )
                     }
-                    else -> {
-                        Text("无法加载预览", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                } else Modifier
+                Crossfade(
+                    targetState = displayBitmap,
+                    animationSpec = tween(durationMillis = Motion.Standard),
+                    modifier = sharedMod.fillMaxSize(),
+                    label = "previewCrossfade"
+                ) { bmp ->
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = ui.info?.filename,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit
+                    )
+                }
+            } else if (ui.isLoadingPreview) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text("加载预览...", style = MaterialTheme.typography.bodyMedium)
+                }
+            } else {
+                Text("无法加载预览", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        // TopBar:graphicsLayer 把它整体向上推到屏幕外,visible 时滑回
+        TopAppBar(
+            title = { Text(ui.info?.filename ?: "照片详情") },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
+            ),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .graphicsLayer {
+                    translationY = topOffset
+                    alpha = chromeAlpha
+                }
+        )
+
+        // 底部信息和操作区:graphicsLayer 把它整体向下推到屏幕外,visible 时滑回
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .graphicsLayer {
+                    translationY = bottomOffset
+                    alpha = chromeAlpha
+                }
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (ui.info != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.Info,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "${ui.info!!.filename}  •  ${formatSize(ui.info!!.size)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
-            // 底部信息和操作区
-            Column(
+            if (ui.downloadProgress.isNotEmpty()) {
+                Text(
+                    text = ui.downloadProgress,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (ui.downloadProgress.startsWith("✓"))
+                        MaterialTheme.colorScheme.primary
+                    else if (ui.downloadProgress.startsWith("✗"))
+                        MaterialTheme.colorScheme.error
+                    else
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Button(
+                onClick = { viewModel.downloadOriginal(handle) },
+                enabled = !ui.isDownloading,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .height(52.dp),
+                shape = RoundedCornerShape(14.dp)
             ) {
-                // 文件信息
-                if (ui.info != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Filled.Info,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "${ui.info!!.filename}  •  ${formatSize(ui.info!!.size)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                // 下载状态
-                if (ui.downloadProgress.isNotEmpty()) {
-                    Text(
-                        text = ui.downloadProgress,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (ui.downloadProgress.startsWith("✓"))
-                            MaterialTheme.colorScheme.primary
-                        else if (ui.downloadProgress.startsWith("✗"))
-                            MaterialTheme.colorScheme.error
-                        else
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                if (ui.isDownloading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
                     )
-                }
-
-                // 下载按钮
-                Button(
-                    onClick = { viewModel.downloadOriginal(handle) },
-                    enabled = !ui.isDownloading,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    if (ui.isDownloading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text("下载中...")
-                    } else {
-                        Icon(Icons.Filled.Download, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("下载原图到相册")
-                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text("下载中...")
+                } else {
+                    Icon(Icons.Filled.Download, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("下载原图到相册")
                 }
             }
         }
