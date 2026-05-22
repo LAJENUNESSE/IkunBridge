@@ -15,18 +15,21 @@ import com.ikunbridge.app.ptp.PtpEvent
 import com.ikunbridge.app.ptp.PtpIp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 data class PhotoItem(
@@ -71,15 +74,21 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** 同一时刻只跑一次对账。 */
     private val syncMutex = Mutex()
 
+    private data class ThumbDecodeResult(val key: String, val bitmap: ImageBitmap)
+
+    /** 缩略图解码结果汇集通道。多个 IO 解码协程并发往里塞，单个合批协程攒批后一次性 update。 */
+    private val thumbResultChannel = Channel<ThumbDecodeResult>(Channel.UNLIMITED)
+
     val isConnected: Boolean
         get() = client.state.value == ConnectionState.CONNECTED
 
     init {
         // 订阅 Room：照片列表的真理之源
-        // debounce 100ms：对账期间高频 upsert 不会把 UI 刷成毛玻璃
+        // sample 300ms：对账期间 PTP 网络延迟把 Room emit 间隔拉到 100-500ms，
+        // 原 debounce(100) 因 PTP 慢得永不"静默"而失效；sample 定时取最近值，强制限频
         @OptIn(FlowPreview::class)
         viewModelScope.launch {
-            dao.observeAll().debounce(100).collect { entities ->
+            dao.observeAll().sample(300L).collect { entities ->
                 applyRoomEntities(entities)
             }
         }
@@ -93,6 +102,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 .map { it.gridColumns }
                 .distinctUntilChanged()
                 .collect { setColumnCount(it, fromDataStore = true) }
+        }
+        // 缩略图合批 emit：攒够 FLUSH_BATCH_SIZE 或等到 FLUSH_INTERVAL_MS 就一次性写 _uiState。
+        // 避免 N 张缩略图解码完各自独立 update，把 photos 引用刷爆。
+        viewModelScope.launch(Dispatchers.Default) {
+            val batch = mutableListOf<ThumbDecodeResult>()
+            while (isActive) {
+                batch.add(thumbResultChannel.receive())
+                val deadline = System.currentTimeMillis() + THUMB_FLUSH_INTERVAL_MS
+                while (batch.size < THUMB_FLUSH_BATCH_SIZE) {
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0) break
+                    val next = withTimeoutOrNull(remaining) { thumbResultChannel.receive() } ?: break
+                    batch.add(next)
+                }
+                applyThumbBatch(batch)
+                batch.clear()
+            }
         }
         // 进屏自动对账一次
         loadGallery()
@@ -182,7 +208,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         _uiState.update { it.copy(photos = items) }
 
-        // 异步把已落盘但还没解码的缩略图加载进 bitmapCache，再触发 UI 更新
+        // 异步把已落盘但还没解码的缩略图加载进 bitmapCache，结果送 channel 由合批协程统一 emit
         entities.forEach { e ->
             if (e.cachedThumbPath == null) return@forEach
             val key = entityKey(e.filename, e.sizeBytes)
@@ -193,13 +219,30 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@launch
                 val ib = bmp.asImageBitmap()
                 bitmapCacheMutex.withLock { bitmapCache[key] = ib }
-                _uiState.update { state ->
-                    val list = state.photos
-                    val idx = list.indexOfFirst { it.info.filename == e.filename && it.info.size == e.sizeBytes }
-                    if (idx < 0) state
-                    else state.copy(photos = list.toMutableList().also { it[idx] = it[idx].copy(thumbnail = ib) })
-                }
+                thumbResultChannel.send(ThumbDecodeResult(key, ib))
             }
+        }
+    }
+
+    /**
+     * 合批应用缩略图解码结果到 _uiState。
+     * 一次性构建 key → index 映射（O(N)）避免 N 次 indexOfFirst 的 O(N²) 扫描。
+     */
+    private fun applyThumbBatch(results: List<ThumbDecodeResult>) {
+        if (results.isEmpty()) return
+        _uiState.update { state ->
+            val list = state.photos
+            if (list.isEmpty()) return@update state
+            val keyToIdx = HashMap<String, Int>(list.size)
+            list.forEachIndexed { idx, p -> keyToIdx[entityKey(p.info.filename, p.info.size)] = idx }
+            val newList = list.toMutableList()
+            var changed = false
+            results.forEach { r ->
+                val idx = keyToIdx[r.key] ?: return@forEach
+                newList[idx] = newList[idx].copy(thumbnail = r.bitmap)
+                changed = true
+            }
+            if (changed) state.copy(photos = newList) else state
         }
     }
 
@@ -258,6 +301,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
             var newCount = 0
             var thumbFetched = 0
+            var lastProgressEmit = 0L
             // 老照片更新攒批，对账结束一次性 upsertAll 避免高频 Flow emit
             val toUpdate = mutableListOf<PhotoMetaEntity>()
             for ((index, handle) in reversed.withIndex()) {
@@ -305,10 +349,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 val done = index + 1
-                _uiState.update { it.copy(
-                    progressText = "对账 $done/$total  (${info.filename})",
-                    progressFraction = done.toFloat() / total
-                ) }
+                val nowTs = System.currentTimeMillis()
+                // 进度节流：最后一张必发，中间至多每 PROGRESS_EMIT_INTERVAL_MS 一次。
+                // 否则 500 张照片就是 500 次 _uiState.update + 500 次 ProgressBanner AnimatedContent 动画。
+                if (done == total || nowTs - lastProgressEmit >= PROGRESS_EMIT_INTERVAL_MS) {
+                    _uiState.update { it.copy(
+                        progressText = "对账 $done/$total  (${info.filename})",
+                        progressFraction = done.toFloat() / total
+                    ) }
+                    lastProgressEmit = nowTs
+                }
 
                 if (done % 20 == 0) {
                     Log.d(TAG, "runSync: 进度 $done/$total, 新增 $newCount, 拉缩略图 $thumbFetched")
@@ -460,5 +510,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     companion object {
         private const val TAG = "GalleryViewModel"
+        private const val THUMB_FLUSH_BATCH_SIZE = 20
+        private const val THUMB_FLUSH_INTERVAL_MS = 200L
+        private const val PROGRESS_EMIT_INTERVAL_MS = 150L
     }
 }

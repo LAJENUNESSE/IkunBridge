@@ -305,38 +305,23 @@ fun GalleryScreen(
 private fun ProgressBanner(text: String, fraction: Float?) {
     Column(modifier = Modifier.fillMaxWidth()) {
         if (fraction != null) {
-            // 进度数值平滑过渡，避免每次 fraction 变更时阶跃
-            val animatedFraction by animateFloatAsState(
-                targetValue = fraction.coerceIn(0f, 1f),
-                animationSpec = tween(durationMillis = Motion.Fast),
-                label = "progressFraction"
-            )
             LinearProgressIndicator(
-                progress = { animatedFraction },
+                progress = { fraction.coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth()
             )
         } else {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
         if (text.isNotEmpty()) {
-            // 文字变化时"翻页"过渡：新文字从下方滑入 + 淡入，旧文字向上滑出 + 淡出
-            AnimatedContent(
-                targetState = text,
-                transitionSpec = {
-                    (slideInVertically(tween(Motion.Fast)) { it } + fadeIn(tween(Motion.Fast))) togetherWith
-                        (slideOutVertically(tween(Motion.Fast)) { -it } + fadeOut(tween(Motion.Fast)))
-                },
-                label = "progressText",
+            // 对账期间 text 高频变化（sample 300ms），不挂动画避免持续 invalidate 主线程
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-            ) { current ->
-                Text(
-                    text = current,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            )
         }
     }
 }
