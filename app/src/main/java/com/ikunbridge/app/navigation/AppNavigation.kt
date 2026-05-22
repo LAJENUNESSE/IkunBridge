@@ -116,6 +116,7 @@ fun AppNavigation(navController: NavHostController = rememberNavController()) {
                     CompositionLocalProvider(LocalNavAnimatedContentScope provides this) {
                         PhotoDetailScreen(
                             handle = handle,
+                            navController = navController,
                             onBack = { navController.popBackStack() }
                         )
                     }

@@ -11,6 +11,7 @@ import com.ikunbridge.app.data.download.DownloadRepository
 import com.ikunbridge.app.ptp.ObjectInfo
 import com.ikunbridge.app.ptp.PtpIp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,8 +37,15 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
     private val _uiState = MutableStateFlow(DetailUiState())
     val uiState: StateFlow<DetailUiState> = _uiState.asStateFlow()
 
+    // Pager 翻出/翻回 beyondViewportPageCount 范围时,LaunchedEffect(handle) 会再次触发 loadPhoto。
+    // 因为每页 VM 是按 key="detail-$handle" 隔离的独立实例,这里用 Job 做幂等 guard,
+    // 已加载或正在加载时直接返回,避免重复走降级链/重复 decode。
+    private var loadJob: Job? = null
+
     fun loadPhoto(handle: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
+        if (loadJob?.isActive == true) return
+        if (_uiState.value.preview != null) return
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val info = client.getInfo(handle)
                 // 先用缓存缩略图占位（共享元素过渡期间避免空白），再异步拉大图
@@ -46,6 +54,20 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                     }
                 } else null
+
+                // 先查相邻图预取缓存：命中则跳过网络，直接 decode 并显示
+                val cachedBytes = PreviewByteCache.get(handle)
+                if (cachedBytes != null && cachedBytes.isNotEmpty()) {
+                    val cachedBmp = BitmapFactory.decodeByteArray(cachedBytes, 0, cachedBytes.size)?.asImageBitmap()
+                    _uiState.value = _uiState.value.copy(
+                        info = info,
+                        thumbnail = thumbBitmap,
+                        preview = cachedBmp,
+                        isLoadingPreview = false
+                    )
+                    return@launch
+                }
+
                 _uiState.value = _uiState.value.copy(
                     info = info,
                     thumbnail = thumbBitmap,
@@ -57,6 +79,8 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
                     ?: client.getThumb(handle)
 
                 if (previewData != null && previewData.isNotEmpty()) {
+                    // 回写 cache 给翻页快速命中（无论哪一级降级成功都写）
+                    PreviewByteCache.put(handle, previewData)
                     val bmp = BitmapFactory.decodeByteArray(previewData, 0, previewData.size)
                     if (bmp != null) {
                         _uiState.value = _uiState.value.copy(
