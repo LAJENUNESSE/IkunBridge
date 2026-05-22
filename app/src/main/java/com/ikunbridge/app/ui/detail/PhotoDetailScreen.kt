@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -84,33 +86,57 @@ fun PhotoDetailScreen(
     )
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
-        // 预览区域:占满整个屏幕作为背景层,共享元素的 morph 在这里"展开"
+        // 预览区域:占满整个屏幕作为背景层。
+        // 关键:共享元素 modifier 必须挂在"按 ContentScale.Fit 计算后的精确视觉尺寸"的容器上,
+        // 而不是 fillMaxSize 的容器——否则退出时 morph 从全屏 bounds 起步,会"图覆盖全屏闪一下"。
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
             val displayBitmap = ui.preview ?: ui.thumbnail
             if (displayBitmap != null) {
-                val sharedMod = if (sharedScope != null && animScope != null) {
-                    with(sharedScope) {
-                        Modifier.sharedElement(
-                            sharedContentState = rememberSharedContentState(key = "photo-$handle"),
-                            animatedVisibilityScope = animScope
-                        )
-                    }
-                } else Modifier
-                Crossfade(
-                    targetState = displayBitmap,
-                    animationSpec = tween(durationMillis = Motion.Standard),
-                    modifier = sharedMod.fillMaxSize(),
-                    label = "previewCrossfade"
-                ) { bmp ->
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = ui.info?.filename,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit
+                // 用首张有效 bitmap 锁定参考宽高,避免 thumbnail→preview 切换时容器 size 跳变。
+                // 只用 handle 作 key:换照片才重算;同一张照片内 thumbnail→preview 不重算,引用尺寸保持不变。
+                val refDimensions = remember(handle) {
+                    displayBitmap.width to displayBitmap.height
+                }
+                val refW = refDimensions.first
+                val refH = refDimensions.second
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val density = LocalDensity.current
+                    val scale = minOf(
+                        constraints.maxWidth.toFloat() / refW,
+                        constraints.maxHeight.toFloat() / refH
                     )
+                    val contentWDp = with(density) { (refW * scale).toDp() }
+                    val contentHDp = with(density) { (refH * scale).toDp() }
+                    val sharedMod = if (sharedScope != null && animScope != null) {
+                        with(sharedScope) {
+                            Modifier.sharedElement(
+                                sharedContentState = rememberSharedContentState(key = "photo-$handle"),
+                                animatedVisibilityScope = animScope
+                            )
+                        }
+                    } else Modifier
+                    Box(
+                        modifier = sharedMod
+                            .align(Alignment.Center)
+                            .size(contentWDp, contentHDp)
+                    ) {
+                        Crossfade(
+                            targetState = displayBitmap,
+                            animationSpec = tween(durationMillis = Motion.Standard),
+                            modifier = Modifier.fillMaxSize(),
+                            label = "previewCrossfade"
+                        ) { bmp ->
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = ui.info?.filename,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit
+                            )
+                        }
+                    }
                 }
             } else if (ui.isLoadingPreview) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
