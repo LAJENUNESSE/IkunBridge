@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.ikunbridge.app.IkunBridgeApp
 import com.ikunbridge.app.data.download.DownloadRepository
 import com.ikunbridge.app.image.decodeSampledBitmap
+import com.ikunbridge.app.ptp.ConnectionState
 import com.ikunbridge.app.ptp.ObjectInfo
 import com.ikunbridge.app.ptp.PtpIp
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 
 data class DetailUiState(
@@ -45,9 +47,26 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
     // 已加载或正在加载时直接返回,避免重复走降级链/重复 decode。
     private var loadJob: Job? = null
 
-    fun loadPhoto(handle: Int) {
+    /** 当前实例对应的 handle。loadPhoto 时记录，用于断网重连后主动刷新。 */
+    @Volatile private var currentHandle: Int = -1
+
+    init {
+        // 监听连接状态：每次进入 CONNECTED 且本 VM 已有 preview（=旧数据）时强制刷新一次
+        viewModelScope.launch {
+            client.state
+                .filter { it == ConnectionState.CONNECTED }
+                .collect {
+                    if (currentHandle >= 0 && _uiState.value.preview != null) {
+                        loadPhoto(currentHandle, force = true)
+                    }
+                }
+        }
+    }
+
+    fun loadPhoto(handle: Int, force: Boolean = false) {
+        currentHandle = handle
         if (loadJob?.isActive == true) return
-        if (_uiState.value.preview != null) return
+        if (!force && _uiState.value.preview != null) return
         loadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val info = client.getInfo(handle)

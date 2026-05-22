@@ -2,6 +2,7 @@ package com.ikunbridge.app.ui.gallery
 
 import android.app.Application
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
@@ -13,6 +14,12 @@ import com.ikunbridge.app.ptp.ConnectionState
 import com.ikunbridge.app.ptp.ObjectInfo
 import com.ikunbridge.app.ptp.PtpEvent
 import com.ikunbridge.app.ptp.PtpIp
+import kotlinx.collections.immutable.PersistentList
+import kotlinx.collections.immutable.PersistentSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.toPersistentList
+import kotlinx.collections.immutable.toPersistentSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
@@ -32,6 +39,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
+@Immutable
 data class PhotoItem(
     val handle: Int,
     val info: ObjectInfo,
@@ -41,8 +49,9 @@ data class PhotoItem(
     val firstSeenAt: Long = 0L
 )
 
+@Immutable
 data class GalleryUiState(
-    val photos: List<PhotoItem> = emptyList(),
+    val photos: PersistentList<PhotoItem> = persistentListOf(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val storageText: String = "",
@@ -53,7 +62,7 @@ data class GalleryUiState(
     val transientMessage: String? = null,
     val columnCount: Int = 3,
     val selectionMode: Boolean = false,
-    val selectedHandles: Set<Int> = emptySet()
+    val selectedHandles: PersistentSet<Int> = persistentSetOf()
 )
 
 class GalleryViewModel(application: Application) : AndroidViewModel(application) {
@@ -216,7 +225,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 firstSeenAt = e.firstSeenAt
             )
         }
-        _uiState.update { it.copy(photos = items) }
+        _uiState.update { it.copy(photos = items.toPersistentList()) }
 
         // 异步把已落盘但还没解码的缩略图加载进 bitmapCache，结果送 channel 由合批协程统一 emit
         entities.forEach { e ->
@@ -246,14 +255,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             if (list.isEmpty()) return@update state
             val keyToIdx = HashMap<String, Int>(list.size)
             list.forEachIndexed { idx, p -> keyToIdx[entityKey(p.info.filename, p.info.size)] = idx }
-            val newList = list.toMutableList()
+            // PersistentList.builder() 在批量 set 内只走一次结构性更新，避免 N 次单点 set 多次 O(log n) copy
+            val builder = list.builder()
             var changed = false
             results.forEach { r ->
                 val idx = keyToIdx[r.key] ?: return@forEach
-                newList[idx] = newList[idx].copy(thumbnail = r.bitmap)
+                builder[idx] = builder[idx].copy(thumbnail = r.bitmap)
                 changed = true
             }
-            if (changed) state.copy(photos = newList) else state
+            if (changed) state.copy(photos = builder.build()) else state
         }
     }
 
@@ -429,13 +439,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun enterSelection(initialHandle: Int) {
         _uiState.value = _uiState.value.copy(
             selectionMode = true,
-            selectedHandles = setOf(initialHandle)
+            selectedHandles = persistentSetOf(initialHandle)
         )
     }
 
     fun toggleSelection(handle: Int) {
         val current = _uiState.value.selectedHandles
-        val next = if (handle in current) current - handle else current + handle
+        val next = if (handle in current) current.remove(handle) else current.add(handle)
         if (next.isEmpty()) {
             exitSelection()
         } else {
@@ -444,7 +454,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectAll() {
-        val all = _uiState.value.photos.map { it.handle }.toSet()
+        val all = _uiState.value.photos.map { it.handle }.toPersistentSet()
         _uiState.value = _uiState.value.copy(
             selectionMode = true,
             selectedHandles = all
@@ -454,7 +464,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun exitSelection() {
         _uiState.value = _uiState.value.copy(
             selectionMode = false,
-            selectedHandles = emptySet()
+            selectedHandles = persistentSetOf()
         )
     }
 
@@ -501,7 +511,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     downloadingFraction = null,
                     transientMessage = msg,
                     selectionMode = false,
-                    selectedHandles = emptySet()
+                    selectedHandles = persistentSetOf()
                 ) }
             } catch (e: Exception) {
                 Log.e(TAG, "downloadSelected: 异常", e)
