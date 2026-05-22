@@ -2,8 +2,16 @@ package com.ikunbridge.app.data.db
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 
-@Entity(tableName = "photo_meta", primaryKeys = ["filename", "size_bytes"])
+@Entity(
+    tableName = "photo_meta",
+    primaryKeys = ["filename", "size_bytes"],
+    indices = [
+        Index(value = ["in_camera_now"]),
+        Index(value = ["last_synced_at"])
+    ]
+)
 data class PhotoMetaEntity(
     val filename: String,
     @ColumnInfo(name = "size_bytes") val sizeBytes: Long,

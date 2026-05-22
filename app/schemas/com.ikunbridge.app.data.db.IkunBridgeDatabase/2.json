@@ -1,0 +1,126 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 2,
+    "identityHash": "bbefc0ff6914a4079cfe49a4dfb365ee",
+    "entities": [
+      {
+        "tableName": "photo_meta",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`filename` TEXT NOT NULL, `size_bytes` INTEGER NOT NULL, `current_handle` INTEGER, `exif_time_millis` INTEGER, `cached_thumb_path` TEXT, `downloaded_uri` TEXT, `first_seen_at` INTEGER NOT NULL, `last_synced_at` INTEGER NOT NULL, `in_camera_now` INTEGER NOT NULL, PRIMARY KEY(`filename`, `size_bytes`))",
+        "fields": [
+          {
+            "fieldPath": "filename",
+            "columnName": "filename",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sizeBytes",
+            "columnName": "size_bytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "currentHandle",
+            "columnName": "current_handle",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "exifTimeMillis",
+            "columnName": "exif_time_millis",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "cachedThumbPath",
+            "columnName": "cached_thumb_path",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "downloadedUri",
+            "columnName": "downloaded_uri",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "firstSeenAt",
+            "columnName": "first_seen_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "inCameraNow",
+            "columnName": "in_camera_now",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "filename",
+            "size_bytes"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_photo_meta_in_camera_now",
+            "unique": false,
+            "columnNames": [
+              "in_camera_now"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_photo_meta_in_camera_now` ON `${TABLE_NAME}` (`in_camera_now`)"
+          },
+          {
+            "name": "index_photo_meta_last_synced_at",
+            "unique": false,
+            "columnNames": [
+              "last_synced_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_photo_meta_last_synced_at` ON `${TABLE_NAME}` (`last_synced_at`)"
+          }
+        ]
+      },
+      {
+        "tableName": "sync_state",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`cameraId` TEXT NOT NULL, `lastFullScanAt` INTEGER NOT NULL, `knownHandleCount` INTEGER NOT NULL, PRIMARY KEY(`cameraId`))",
+        "fields": [
+          {
+            "fieldPath": "cameraId",
+            "columnName": "cameraId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastFullScanAt",
+            "columnName": "lastFullScanAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "knownHandleCount",
+            "columnName": "knownHandleCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "cameraId"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'bbefc0ff6914a4079cfe49a4dfb365ee')"
+    ]
+  }
+}
