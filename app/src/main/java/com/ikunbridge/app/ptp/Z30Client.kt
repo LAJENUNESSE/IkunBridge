@@ -438,6 +438,38 @@ class Z30Client(
         return true
     }
 
+    // ───────────────────────────────────────── 部分对象 / 删除 / 快门数
+
+    suspend fun getPartialObject(handle: Int, offset: Int, maxBytes: Int): ByteArray? {
+        val r = cmd(
+            PtpIp.OP_GetPartialObject,
+            intArrayOf(handle, offset, maxBytes),
+            timeoutMs = 60_000
+        )
+        return if (r.code == PtpIp.RC_OK) r.data else null
+    }
+
+    suspend fun deleteObject(handle: Int): Boolean {
+        val r = cmd(PtpIp.OP_DeleteObject, intArrayOf(handle, 0))
+        return r.code == PtpIp.RC_OK
+    }
+
+    /**
+     * 查询总快门数：取最新 JPEG → 部分下载 256KB → 解析 MakerNote。
+     * 只读，不修改相机上的照片。
+     */
+    suspend fun getShutterCount(): ShutterCountResult? {
+        val handles = getHandles(fmt = PtpIp.FMT_JPEG)
+        if (handles.isEmpty()) return null
+        val h = handles.last()
+        val info = getInfo(h)
+        val fname = info?.filename ?: "handle_${h.toString(16).uppercase()}"
+        val data = getPartialObject(h, 0, 262144) ?: return null
+        val total = com.ikunbridge.app.data.exif.NikonMakerNoteParser.parseShutterCount(data)
+            ?: return null
+        return ShutterCountResult(total = total, filename = fname, handle = h)
+    }
+
     // ───────────────────────────────────────── 网络底层
 
     private fun sendPacket(s: Socket, type: Int, payload: ByteArray = ByteArray(0)) {

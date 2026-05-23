@@ -20,8 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +60,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel()
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val shutterStatus by viewModel.shutterStatus.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val pickTreeLauncher = rememberLauncherForActivityResult(
@@ -150,6 +153,12 @@ fun SettingsScreen(
                 onKeepAliveChange = viewModel::setKeepAliveNotif,
                 onPickTree = { pickTreeLauncher.launch(null) },
                 onClearTree = { viewModel.setDownloadTreeUri(null) }
+            )
+
+            ShutterCountSection(
+                status = shutterStatus,
+                onQuery = viewModel::queryShutterCount,
+                onClear = viewModel::clearShutterResult
             )
 
             Spacer(Modifier.height(8.dp))
@@ -347,3 +356,68 @@ private fun prettyUri(raw: String): String = runCatching {
     val tail = decoded.substringAfterLast(':', decoded)
     if (tail.isBlank()) decoded else tail
 }.getOrDefault(raw)
+
+@Composable
+private fun ShutterCountSection(
+    status: ShutterQueryStatus,
+    onQuery: () -> Unit,
+    onClear: () -> Unit
+) {
+    SectionCard(title = "相机工具") {
+        Text(
+            text = "查询总快门数",
+            style = MaterialTheme.typography.bodyLarge
+        )
+        Text(
+            text = "从相机下载最新一张 JPEG 的头部 ~256 KB，解析 MakerNote 中的快门计数。" +
+                "只读操作，不会修改相机上的照片。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        when (val s = status) {
+            is ShutterQueryStatus.Idle -> {
+                Button(onClick = onQuery, modifier = Modifier.fillMaxWidth()) {
+                    Text("查询快门数")
+                }
+            }
+            is ShutterQueryStatus.Loading -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    CircularProgressIndicator(strokeWidth = 3.dp, modifier = Modifier.height(20.dp))
+                    Text("查询中...", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            is ShutterQueryStatus.Success -> {
+                val r = s.result
+                Text(
+                    text = "总快门数：${r.total}",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "样本：${r.filename}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(onClick = onClear, modifier = Modifier.fillMaxWidth()) {
+                    Text("关闭")
+                }
+            }
+            is ShutterQueryStatus.Error -> {
+                Text(
+                    text = "查询失败：${s.message}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Button(onClick = onQuery, modifier = Modifier.fillMaxWidth()) {
+                    Text("重试")
+                }
+            }
+        }
+    }
+}

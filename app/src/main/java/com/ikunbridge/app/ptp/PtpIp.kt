@@ -28,6 +28,8 @@ object PtpIp {
     const val OP_GetObjectInfo = 0x1008
     const val OP_GetObject = 0x1009
     const val OP_GetThumb = 0x100A
+    const val OP_DeleteObject = 0x100B
+    const val OP_GetPartialObject = 0x101B
     const val OP_NikonGetLargeThumb = 0x90C4
     const val OP_NikonGetLssImage = 0x9522
 
@@ -79,6 +81,12 @@ data class StorageInfo(
     val maxCapacity: Long,
     val freeSpace: Long,
     val freeImages: Int
+)
+
+data class ShutterCountResult(
+    val total: Int,
+    val filename: String,
+    val handle: Int
 )
 
 class PtpException(message: String, cause: Throwable? = null) : Exception(message, cause)
