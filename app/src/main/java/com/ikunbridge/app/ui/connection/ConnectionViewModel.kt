@@ -39,12 +39,13 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
 
     /** UI 订阅这个 StateFlow 渲染界面。 */
     val uiState: StateFlow<ConnectionUiState> = MutableStateFlow(ConnectionUiState()).also { state ->
-        combine(client.state, _errorMessage, _logLines) { conn, err, logs ->
+        combine(client.state, _errorMessage, _logLines, client.batteryLevel) { conn, err, logs, battery ->
             ConnectionUiState(
                 connection = conn,
                 cameraName = client.cameraName,
                 errorMessage = err,
-                logLines = logs
+                logLines = logs,
+                batteryLevel = battery
             )
         }.onEach { state.value = it }
             .launchIn(viewModelScope)
@@ -79,5 +80,6 @@ data class ConnectionUiState(
     val connection: ConnectionState = ConnectionState.DISCONNECTED,
     val cameraName: String = "",
     val errorMessage: String? = null,
-    val logLines: List<String> = emptyList()
+    val logLines: List<String> = emptyList(),
+    val batteryLevel: Int? = null
 )

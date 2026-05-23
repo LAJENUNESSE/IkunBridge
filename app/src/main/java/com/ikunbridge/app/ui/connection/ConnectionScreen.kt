@@ -173,6 +173,18 @@ private fun StatusCard(ui: ConnectionUiState) {
             }
 
             AnimatedVisibility(
+                visible = ui.connection == ConnectionState.CONNECTED,
+                enter = fadeIn(tween(Motion.Standard)),
+                exit = fadeOut(tween(Motion.Fast))
+            ) {
+                Text(
+                    text = "电量：${ui.batteryLevel?.let { "$it%" } ?: "—"}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = cs.onSurface
+                )
+            }
+
+            AnimatedVisibility(
                 visible = ui.errorMessage != null,
                 enter = fadeIn(tween(Motion.Standard)),
                 exit = fadeOut(tween(Motion.Fast))

@@ -55,6 +55,7 @@ data class GalleryUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val storageText: String = "",
+    val batteryLevel: Int? = null,
     val progressText: String = "",
     val progressFraction: Float? = null,
     val downloadingText: String = "",
@@ -121,6 +122,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 .map { it.gridColumns }
                 .distinctUntilChanged()
                 .collect { setColumnCount(it, fromDataStore = true) }
+        }
+        // 订阅 client.batteryLevel：连接成功时由 Z30Client 自己刷新，UI 跟随
+        viewModelScope.launch {
+            client.batteryLevel.collect { lvl ->
+                _uiState.update { it.copy(batteryLevel = lvl) }
+            }
         }
         // 缩略图合批 emit：攒够 FLUSH_BATCH_SIZE 或等到 FLUSH_INTERVAL_MS 就一次性写 _uiState。
         // 避免 N 张缩略图解码完各自独立 update，把 photos 引用刷爆。

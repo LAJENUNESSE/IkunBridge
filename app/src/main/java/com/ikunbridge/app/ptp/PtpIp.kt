@@ -29,9 +29,13 @@ object PtpIp {
     const val OP_GetObject = 0x1009
     const val OP_GetThumb = 0x100A
     const val OP_DeleteObject = 0x100B
+    const val OP_GetDevicePropValue = 0x1015
     const val OP_GetPartialObject = 0x101B
     const val OP_NikonGetLargeThumb = 0x90C4
     const val OP_NikonGetLssImage = 0x9522
+
+    // 设备属性码
+    const val DPC_BatteryLevel = 0x5001
 
     // 事件码
     const val EVT_ObjectAdded = 0x4002

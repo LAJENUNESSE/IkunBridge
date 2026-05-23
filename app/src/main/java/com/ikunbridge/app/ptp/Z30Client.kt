@@ -64,12 +64,17 @@ class Z30Client(
     @Volatile private var alive = false
     private var probeJob: Job? = null
     private var eventJob: Job? = null
+    private var batteryJob: Job? = null
 
     private val _events = MutableSharedFlow<PtpEvent>(extraBufferCapacity = 128)
     val events: SharedFlow<PtpEvent> = _events.asSharedFlow()
 
     private val _state = MutableStateFlow(ConnectionState.DISCONNECTED)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
+
+    /** 电量百分比 (0-100)；null 表示未连接或尚未查询 */
+    private val _batteryLevel = MutableStateFlow<Int?>(null)
+    val batteryLevel: StateFlow<Int?> = _batteryLevel.asStateFlow()
 
     /** 内存日志缓冲，UI 可订阅实时显示 */
     private val _logLines = MutableSharedFlow<String>(replay = 200, extraBufferCapacity = 100)
@@ -203,11 +208,16 @@ class Z30Client(
             probeJob = scope.launch { probeLoop() }
             eventJob = scope.launch { eventLoop() }
             _state.value = ConnectionState.CONNECTED
+            // 连接成功后立即刷一次电量；失败也不阻塞连接成功流程
+            runCatching { _batteryLevel.value = getBatteryLevel() }
+            // 之后每 30 秒刷一次电量，跟 probe 错峰
+            batteryJob = scope.launch { batteryLoop() }
             log("========== 连接成功 ==========")
             true
         } catch (e: Exception) {
             log("✗ 连接失败: ${e.javaClass.simpleName}: ${e.message}")
             _state.value = ConnectionState.ERROR
+            _batteryLevel.value = null
             cleanup()
             throw e
         }
@@ -215,12 +225,14 @@ class Z30Client(
 
     fun disconnect() {
         alive = false
+        _batteryLevel.value = null
         scope.launch {
             withTimeoutOrNull(2000) {
                 runCatching { cmd(PtpIp.OP_CloseSession) }
             }
             probeJob?.cancel()
             eventJob?.cancel()
+            batteryJob?.cancel()
             cleanup()
         }
     }
@@ -307,6 +319,15 @@ class Z30Client(
         }
     }
 
+    private suspend fun batteryLoop() {
+        // 每 30 秒刷新一次电量。失败不打断循环（probe 还在跑，下次再试）。
+        while (alive) {
+            delay(30_000)
+            if (!alive) break
+            runCatching { _batteryLevel.value = getBatteryLevel() }
+        }
+    }
+
     private suspend fun eventLoop() {
         val s = evtSocket ?: return
         s.soTimeout = 2000
@@ -328,7 +349,10 @@ class Z30Client(
             } catch (e: SocketTimeoutException) {
                 continue
             } catch (e: Exception) {
-                if (alive) _state.value = ConnectionState.ERROR
+                if (alive) {
+                    _state.value = ConnectionState.ERROR
+                    _batteryLevel.value = null
+                }
                 break
             }
         }
@@ -468,6 +492,19 @@ class Z30Client(
         val total = com.ikunbridge.app.data.exif.NikonMakerNoteParser.parseShutterCount(data)
             ?: return null
         return ShutterCountResult(total = total, filename = fname, handle = h)
+    }
+
+    // ───────────────────────────────────────── 状态查询（电量等）
+
+    suspend fun getDevicePropValue(propCode: Int): ByteArray? {
+        val r = cmd(PtpIp.OP_GetDevicePropValue, intArrayOf(propCode))
+        return if (r.code == PtpIp.RC_OK) r.data else null
+    }
+
+    suspend fun getBatteryLevel(): Int? {
+        val d = getDevicePropValue(PtpIp.DPC_BatteryLevel) ?: return null
+        if (d.isEmpty()) return null
+        return d[0].toInt() and 0xFF
     }
 
     // ───────────────────────────────────────── 网络底层

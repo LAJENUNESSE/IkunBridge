@@ -21,6 +21,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -43,7 +44,8 @@ class SyncService : Service() {
         val app = applicationContext as IkunBridgeApp
         val initial = buildNotification(
             cameraName = app.cameraClient.cameraName.ifBlank { "Nikon" },
-            state = app.cameraClient.state.value
+            state = app.cameraClient.state.value,
+            batteryLevel = app.cameraClient.batteryLevel.value
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             // dataSync | location：前者保活，后者让自动下载时定位访问不被当后台拒绝
@@ -58,13 +60,16 @@ class SyncService : Service() {
 
         watchJob?.cancel()
         watchJob = scope.launch {
-            app.cameraClient.state.collectLatest { state ->
+            combine(app.cameraClient.state, app.cameraClient.batteryLevel) { st, lvl ->
+                st to lvl
+            }.collectLatest { (state, battery) ->
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(
                     NOTIF_ID,
                     buildNotification(
                         cameraName = app.cameraClient.cameraName.ifBlank { "Nikon" },
-                        state = state
+                        state = state,
+                        batteryLevel = battery
                     )
                 )
                 if (state == ConnectionState.DISCONNECTED || state == ConnectionState.ERROR) {
@@ -84,9 +89,12 @@ class SyncService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun buildNotification(cameraName: String, state: ConnectionState): Notification {
+    private fun buildNotification(cameraName: String, state: ConnectionState, batteryLevel: Int?): Notification {
         val statusText = when (state) {
-            ConnectionState.CONNECTED -> "已连接 · $cameraName"
+            ConnectionState.CONNECTED -> {
+                val batPart = batteryLevel?.let { " · 电量 $it%" } ?: ""
+                "已连接 · $cameraName$batPart"
+            }
             ConnectionState.CONNECTING -> "连接中..."
             ConnectionState.DISCONNECTED -> "未连接"
             ConnectionState.ERROR -> "连接出错"
