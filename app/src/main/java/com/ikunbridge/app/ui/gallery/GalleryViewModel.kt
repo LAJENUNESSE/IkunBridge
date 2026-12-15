@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.update
@@ -69,7 +70,6 @@ data class GalleryUiState(
 class GalleryViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as IkunBridgeApp
-    private val client = app.cameraClient
     private val dao = app.database.photoMetaDao()
     private val thumbs = app.thumbnailRepository
     private val downloader = app.downloadRepository
@@ -100,7 +100,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val thumbResultChannel = Channel<ThumbDecodeResult>(Channel.UNLIMITED)
 
     val isConnected: Boolean
-        get() = client.state.value == ConnectionState.CONNECTED
+        get() = app.activeClient.value.state.value == ConnectionState.CONNECTED
 
     init {
         // 订阅 Room：照片列表的真理之源
@@ -114,7 +114,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         // 监听相机事件：拍照触发 ObjectAdded，自动入库 + 拉缩略图 + 可选自动下载
         viewModelScope.launch(Dispatchers.IO) {
-            client.events.collect { event -> handleCameraEvent(event) }
+            app.activeClient.flatMapLatest { it.events }.collect { event -> handleCameraEvent(event) }
         }
         // 订阅 DataStore：设置页改列数 → 同步到 _uiState.columnCount
         viewModelScope.launch {
@@ -123,9 +123,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 .distinctUntilChanged()
                 .collect { setColumnCount(it, fromDataStore = true) }
         }
-        // 订阅 client.batteryLevel：连接成功时由 Z30Client 自己刷新，UI 跟随
+        // 订阅电量：连接成功时由客户端自己刷新，UI 跟随
         viewModelScope.launch {
-            client.batteryLevel.collect { lvl ->
+            app.activeClient.flatMapLatest { it.batteryLevel }.collect { lvl ->
                 _uiState.update { it.copy(batteryLevel = lvl) }
             }
         }
@@ -154,6 +154,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         when (event.code) {
             PtpIp.EVT_ObjectAdded -> {
                 val handle = event.firstHandle ?: return
+                app.monitor.running.first { !it }
                 if (!isConnected) return
                 // 对账中：那个流程会扫到这张，跳过避免重复 PTP 请求
                 if (syncMutex.isLocked) {
@@ -169,7 +170,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun ingestNewPhoto(handle: Int) {
-        val info = client.getInfo(handle) ?: return
+        val info = app.monitor.galleryRequest { app.activeClient.value.getInfo(handle) } ?: return
         if (info.format != PtpIp.FMT_JPEG) {
             Log.d(TAG, "ObjectAdded 非 JPEG 跳过 $info")
             return
@@ -201,14 +202,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             inCameraNow = true
         ))
         Log.d(TAG, "ObjectAdded 入库 ${info.filename}, 开始拉缩略图")
-        thumbs.getThumb(handle, info.filename, info.size)
+        app.monitor.galleryRequest { thumbs.getThumb(handle, info.filename, info.size) }
 
         // 自动下载原图（设置开关控制）
         val appSettings = app.settingsRepository.settings.first()
         if (appSettings.autoDownloadOriginal) {
             Log.d(TAG, "ObjectAdded 自动下载 ${info.filename}")
             viewModelScope.launch(Dispatchers.IO) {
-                val r = downloader.downloadOne(handle, info.filename, info.size)
+                val r = app.monitor.galleryRequest { downloader.downloadOne(handle, info.filename, info.size) }
                 Log.d(TAG, "ObjectAdded 自动下载结果 ${info.filename}: $r")
             }
         }
@@ -305,10 +306,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 return
             }
 
-            val storageIds = client.getStorageIds()
+            val storageIds = app.monitor.galleryRequest { app.activeClient.value.getStorageIds() }
             var storageText = ""
             if (storageIds.isNotEmpty()) {
-                val si = client.getStorageInfo(storageIds[0])
+                val si = app.monitor.galleryRequest { app.activeClient.value.getStorageInfo(storageIds[0]) }
                 if (si != null) {
                     val freeGb = si.freeSpace / (1024.0 * 1024 * 1024)
                     val totalGb = si.maxCapacity / (1024.0 * 1024 * 1024)
@@ -317,7 +318,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
             _uiState.update { it.copy(storageText = storageText, progressText = "拉取照片列表...") }
 
-            val handles = client.getHandles(fmt = PtpIp.FMT_JPEG)
+            val handles = app.monitor.galleryRequest { app.activeClient.value.getHandles(fmt = PtpIp.FMT_JPEG) }
             Log.d(TAG, "runSync: 相机有 ${handles.size} 张")
             val reversed = handles.reversed()
             val total = reversed.size
@@ -333,11 +334,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             // 老照片更新攒批，对账结束一次性 upsertAll 避免高频 Flow emit
             val toUpdate = mutableListOf<PhotoMetaEntity>()
             for ((index, handle) in reversed.withIndex()) {
+                app.monitor.running.first { !it }
                 if (!isConnected) {
                     Log.d(TAG, "runSync: 已断开 at $index")
                     break
                 }
-                val info = client.getInfo(handle) ?: continue
+                val info = app.monitor.galleryRequest { app.activeClient.value.getInfo(handle) } ?: continue
                 if (info.filename.isBlank() || info.size <= 0) continue
 
                 val existing = dao.findByNameSize(info.filename, info.size)
@@ -354,7 +356,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         lastSyncedAt = runStartTs,
                         inCameraNow = true
                     ))
-                    thumbs.getThumb(handle, info.filename, info.size)  // 内部落盘 + dao.updateThumbPath → Flow 再推一次
+                    app.monitor.galleryRequest { thumbs.getThumb(handle, info.filename, info.size) }  // 内部落盘 + dao.updateThumbPath → Flow 再推一次
                     newCount++
                     thumbFetched++
                 } else {
@@ -371,7 +373,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     val needFetch = existing.cachedThumbPath == null ||
                         !File(existing.cachedThumbPath).exists()
                     if (needFetch) {
-                        thumbs.getThumb(handle, info.filename, info.size)
+                        app.monitor.galleryRequest { thumbs.getThumb(handle, info.filename, info.size) }
                         thumbFetched++
                     }
                 }
@@ -425,7 +427,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun disconnect() {
-        client.disconnect()
+        app.activeClient.value.disconnect()
     }
 
     fun setColumnCount(n: Int, fromDataStore: Boolean = false) {

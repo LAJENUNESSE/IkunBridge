@@ -16,6 +16,7 @@ android {
         applicationId = "com.ikunbridge.app"
         minSdk = 33
         targetSdk = 36
+        buildConfigField("boolean", "USB_DIAGNOSTIC", (providers.gradleProperty("usbDiagnostic").orNull == "true").toString())
         versionCode = 1
         versionName = "1.0"
 
@@ -75,6 +76,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }

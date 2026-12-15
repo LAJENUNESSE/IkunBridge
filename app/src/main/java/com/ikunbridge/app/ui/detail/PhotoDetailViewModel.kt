@@ -16,7 +16,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 
 data class DetailUiState(
@@ -32,7 +34,6 @@ data class DetailUiState(
 class PhotoDetailViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as IkunBridgeApp
-    private val client = app.cameraClient
     private val downloader = app.downloadRepository
     private val thumbs = app.thumbnailRepository
 
@@ -53,7 +54,7 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
     init {
         // 监听连接状态：每次进入 CONNECTED 且本 VM 已有 preview（=旧数据）时强制刷新一次
         viewModelScope.launch {
-            client.state
+            app.activeClient.flatMapLatest { it.state }
                 .filter { it == ConnectionState.CONNECTED }
                 .collect {
                     if (currentHandle >= 0 && _uiState.value.preview != null) {
@@ -69,57 +70,30 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
         if (!force && _uiState.value.preview != null) return
         loadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val info = client.getInfo(handle)
-                // 先用缓存缩略图占位（共享元素过渡期间避免空白），再异步拉大图
-                val thumbBitmap = if (info != null && info.filename.isNotBlank() && info.size > 0) {
-                    thumbs.peekCached(info.filename, info.size)?.let { bytes ->
-                        decodeSampledBitmap(bytes, THUMB_PLACEHOLDER_PX, THUMB_PLACEHOLDER_PX, preferRgb565 = true)
-                            ?.asImageBitmap()
-                    }
-                } else null
-
-                // 先查相邻图预取缓存：命中则跳过网络，直接 decode 并显示
-                val cachedBytes = PreviewByteCache.get(handle)
-                if (cachedBytes != null && cachedBytes.isNotEmpty()) {
-                    val cachedBmp = decodeSampledBitmap(cachedBytes, screenWidthPx, screenHeightPx)
+                val client = app.activeClient.value
+                val info = client.getInfo(handle) ?: throw IllegalStateException("无法读取照片信息，请重新连接相机")
+                val thumb = thumbs.peekCached(info.filename, info.size)?.let {
+                    decodeSampledBitmap(it, THUMB_PLACEHOLDER_PX, THUMB_PLACEHOLDER_PX, preferRgb565 = true)
                         ?.asImageBitmap()
-                    _uiState.value = _uiState.value.copy(
-                        info = info,
-                        thumbnail = thumbBitmap,
-                        preview = cachedBmp,
-                        isLoadingPreview = false
-                    )
+                }
+                _uiState.update { it.copy(info = info, thumbnail = thumb, isLoadingPreview = true, errorMessage = null) }
+                // 缓存或相机返回空数据、无法解码时，继续尝试下一种预览。
+                for (level in 0..3) {
+                    val bytes = when (level) {
+                        0 -> if (force) null else PreviewByteCache.get(handle)
+                        1 -> client.getLssImage(handle, PtpIp.LSS_FULL_HD)
+                        2 -> client.getLargeThumb(handle)
+                        else -> client.getThumb(handle)
+                    } ?: continue
+                    if (bytes.isEmpty()) continue
+                    val bmp = decodeSampledBitmap(bytes, screenWidthPx, screenHeightPx) ?: continue
+                    if (level != 0) PreviewByteCache.put(handle, bytes)
+                    _uiState.update { it.copy(preview = bmp.asImageBitmap(), isLoadingPreview = false) }
                     return@launch
                 }
-
-                _uiState.value = _uiState.value.copy(
-                    info = info,
-                    thumbnail = thumbBitmap,
-                    isLoadingPreview = true
-                )
-
-                val previewData = client.getLssImage(handle, PtpIp.LSS_FULL_HD)
-                    ?: client.getLargeThumb(handle)
-                    ?: client.getThumb(handle)
-
-                if (previewData != null && previewData.isNotEmpty()) {
-                    // 回写 cache 给翻页快速命中（无论哪一级降级成功都写）
-                    PreviewByteCache.put(handle, previewData)
-                    val bmp = decodeSampledBitmap(previewData, screenWidthPx, screenHeightPx)
-                    if (bmp != null) {
-                        _uiState.value = _uiState.value.copy(
-                            preview = bmp.asImageBitmap(),
-                            isLoadingPreview = false
-                        )
-                    }
-                } else {
-                    _uiState.value = _uiState.value.copy(isLoadingPreview = false)
-                }
+                _uiState.update { it.copy(isLoadingPreview = false, errorMessage = "相机未返回可用的预览图") }
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    isLoadingPreview = false,
-                    errorMessage = e.message
-                )
+                _uiState.update { it.copy(isLoadingPreview = false, errorMessage = e.message ?: "预览失败") }
             }
         }
     }
@@ -131,25 +105,21 @@ class PhotoDetailViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.value = _uiState.value.copy(
-                isDownloading = true,
-                downloadProgress = "下载中... ${info.filename} (${formatSize(info.size)})"
-            )
+            _uiState.update { it.copy(isDownloading = true, downloadProgress = "下载中... ${info.filename} (${formatSize(info.size)})") }
             try {
-                val text = when (val r = downloader.downloadOne(handle, info.filename, info.size)) {
+                val result = downloader.downloadOne(handle, info.filename, info.size) { done, total ->
+                    val status = if (done == total) "接收完毕，等待确认和保存…"
+                        else "USB 接收 ${done * 100L / total}% · ${formatSize(done.toLong())} / ${formatSize(total.toLong())}"
+                    _uiState.update { it.copy(downloadProgress = status) }
+                }
+                val text = when (val r = result) {
                     is DownloadRepository.Result.Success -> "✓ 已保存: ${info.filename}"
                     is DownloadRepository.Result.Skipped -> "○ ${r.reason}: ${info.filename}"
                     is DownloadRepository.Result.Failed -> "✗ ${r.reason}"
                 }
-                _uiState.value = _uiState.value.copy(
-                    isDownloading = false,
-                    downloadProgress = text
-                )
+                _uiState.update { it.copy(isDownloading = false, downloadProgress = text) }
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    isDownloading = false,
-                    downloadProgress = "✗ ${e.message ?: e.javaClass.simpleName}"
-                )
+                _uiState.update { it.copy(isDownloading = false, downloadProgress = "✗ ${e.message ?: e.javaClass.simpleName}") }
             }
         }
     }

@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = (application as IkunBridgeApp).settingsRepository
-    private val client = (application as IkunBridgeApp).cameraClient
+    private val app = application as IkunBridgeApp
 
     val settings: StateFlow<AppSettings> = repo.settings.stateIn(
         scope = viewModelScope,
@@ -45,14 +45,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun queryShutterCount() {
         if (_shutterStatus.value is ShutterQueryStatus.Loading) return
-        if (client.state.value != ConnectionState.CONNECTED) {
+        if (app.activeClient.value.state.value != ConnectionState.CONNECTED) {
             _shutterStatus.value = ShutterQueryStatus.Error("相机未连接")
             return
         }
         _shutterStatus.value = ShutterQueryStatus.Loading
         viewModelScope.launch(Dispatchers.IO) {
             _shutterStatus.value = try {
-                val r = client.getShutterCount()
+                val r = app.activeClient.value.getShutterCount()
                 if (r == null) ShutterQueryStatus.Error("无 JPEG 或解析失败")
                 else ShutterQueryStatus.Success(r)
             } catch (e: Exception) {

@@ -14,7 +14,8 @@ import com.ikunbridge.app.data.exif.GpsExifWriter
 import com.ikunbridge.app.data.location.LocationProvider
 import com.ikunbridge.app.data.settings.AppSettings
 import com.ikunbridge.app.data.settings.SettingsRepository
-import com.ikunbridge.app.ptp.Z30Client
+import com.ikunbridge.app.ptp.CameraClient
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -27,7 +28,7 @@ import kotlinx.coroutines.withContext
  */
 class DownloadRepository(
     private val context: Context,
-    private val client: Z30Client,
+    private val clientFlow: StateFlow<CameraClient>,
     private val dao: PhotoMetaDao,
     private val settings: SettingsRepository,
     private val location: LocationProvider
@@ -48,16 +49,23 @@ class DownloadRepository(
         val failedFilenames: List<String>
     )
 
+    // Monitor originals stay byte-for-byte intact, including camera EXIF.
+    internal suspend fun saveCapture(client: CameraClient, handle: Int, filename: String,
+        size: Long, progress: (Int, Int) -> Unit): Result = withContext(Dispatchers.IO) {
+        download(handle, filename, size, settings.settings.first(), null, false, progress, client)
+    }
+
     suspend fun downloadOne(
         handle: Int,
         filename: String,
         sizeBytes: Long,
-        force: Boolean = false
+        force: Boolean = false,
+        progress: ((Int, Int) -> Unit)? = null
     ): Result = withContext(Dispatchers.IO) {
         val current = settings.settings.first()
         // 单张下载也尝试一次定位（开了 GPS 标记开关时）
         val loc = if (current.gpsTagging) location.getCurrentLocation() else null
-        download(handle, filename, sizeBytes, current, loc, force)
+        download(handle, filename, sizeBytes, current, loc, force, progress)
     }
 
     suspend fun downloadBatch(
@@ -103,7 +111,9 @@ class DownloadRepository(
         sizeBytes: Long,
         appSettings: AppSettings,
         location: Location?,
-        force: Boolean
+        force: Boolean,
+        progress: ((Int, Int) -> Unit)? = null,
+        source: CameraClient? = null
     ): Result {
         if (filename.isBlank() || sizeBytes <= 0) {
             return Result.Failed("缺少文件名或大小")
@@ -135,8 +145,10 @@ class DownloadRepository(
             }
         }
 
-        val bytes = client.getObject(handle) ?: return Result.Failed("PTP 拉取失败")
-        if (bytes.isEmpty()) return Result.Failed("空数据")
+        val bytes = (source ?: clientFlow.value).getObject(handle, progress) ?: return Result.Failed("PTP 拉取失败")
+        if (bytes.size.toLong() != sizeBytes) {
+            return Result.Failed("原图大小不符 (${bytes.size}/$sizeBytes 字节)，未保存")
+        }
 
         val resultUri = runCatching {
             val treeUriStr = appSettings.downloadTreeUri

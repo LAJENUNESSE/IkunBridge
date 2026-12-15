@@ -2,10 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- USB OTG (PTP-over-USB) 支持：不强制依赖，设备有 OTG 时才启用 -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
     <!-- 连接 Z30 相机的 PTP/IP (192.168.1.1:15740) 必需 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 自动同步阶段需要：检测当前连的是不是相机 WiFi -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- 前台服务保活：连接相机期间维持进程优先级，避免被系统杀 -->
@@ -45,6 +49,13 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- 插入 Nikon 设备时让系统优先弹窗选择本 App，避免被文件管理器/MTP 抢占 -->
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_device_filter" />
         </activity>
 
         <service

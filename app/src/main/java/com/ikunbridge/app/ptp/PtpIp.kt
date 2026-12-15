@@ -3,6 +3,7 @@ package com.ikunbridge.app.ptp
 import java.io.File
 
 object PtpIp {
+    const val OP_Imu = 0x9FE0
     // PTP/IP 包类型
     const val PKT_INIT_CMD_REQ = 1
     const val PKT_INIT_CMD_ACK = 2
@@ -29,8 +30,34 @@ object PtpIp {
     const val OP_GetObject = 0x1009
     const val OP_GetThumb = 0x100A
     const val OP_DeleteObject = 0x100B
+    const val OP_SetDevicePropValue = 0x1016
+    const val OP_GetDevicePropDesc = 0x1014
+    const val PROP_WB = 0x5005
+    const val PROP_MOVIE_WB = 0xD23A
+    const val PROP_WB_TEMP = 0xD01E
+    const val OP_NikonApplicationMode = 0x9435
+    const val PROP_APPLICATION_MODE = 0xD1F0
+    const val PROP_MOVIE_BLOCK = 0xD0A4
+    const val OP_NikonMfDrive = 0x9204
+    const val OP_NikonStartMovie = 0x920A
+    const val OP_NikonEndMovie = 0x920B
+    const val EV_NikonMovieStart = 0xC10A
+    const val EV_NikonMovieComplete = 0xC108
+    const val EV_NikonMovieInterrupted = 0xC105
+    const val PROP_LV_SELECTOR = 0xD1A6
+    const val PROP_LV_SIZE = 0xD1AC
+    const val PROP_LV_COMPRESSION = 0xD1BC
     const val OP_GetDevicePropValue = 0x1015
     const val OP_GetPartialObject = 0x101B
+    const val OP_NikonCaptureCard = 0x9207
+    const val OP_NikonDeviceReady = 0x90C8
+    const val OP_NikonChangeAfArea = 0x9205
+    const val OP_NikonAfDrive = 0x90C1
+    const val OP_NikonStartLiveView = 0x9201
+    const val OP_NikonEndLiveView = 0x9202
+    const val OP_NikonGetLiveViewImage = 0x9203
+    const val OP_NikonGetLiveViewImageEx = 0x9428
+    fun isLiveFrame(op: Int) = op == OP_NikonGetLiveViewImage || op == OP_NikonGetLiveViewImageEx
     const val OP_NikonGetLargeThumb = 0x90C4
     const val OP_NikonGetLssImage = 0x9522
 
@@ -47,6 +74,9 @@ object PtpIp {
 
     // 响应码
     const val RC_OK = 0x2001
+    const val RC_NIKON_INVALID_STATUS = 0xA004
+    const val RC_SESSION_NOT_OPEN = 0x2003
+    const val RC_SESSION_ALREADY_OPEN = 0x201E
 
     // 图像格式
     const val FMT_JPEG = 0x3801

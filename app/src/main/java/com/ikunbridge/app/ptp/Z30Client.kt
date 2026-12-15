@@ -1,11 +1,13 @@
 package com.ikunbridge.app.ptp
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -52,12 +54,12 @@ class Z30Client(
     private val port: Int = 15740,
     private val deviceName: String = "IkunBridge",
     private val guid: UUID = UUID.fromString("00112233-4455-6677-8899-AABBCCDDEEFF")
-) {
+) : CameraClient {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val cmdMutex = Mutex()
     private val sendEventMutex = Mutex()
 
-    private var cmdSocket: Socket? = null
+    @Volatile private var cmdSocket: Socket? = null
     private var evtSocket: Socket? = null
     private var sessionId: Int = 0
     private var transactionId: Int = 0
@@ -67,18 +69,18 @@ class Z30Client(
     private var batteryJob: Job? = null
 
     private val _events = MutableSharedFlow<PtpEvent>(extraBufferCapacity = 128)
-    val events: SharedFlow<PtpEvent> = _events.asSharedFlow()
+    override val events: SharedFlow<PtpEvent> = _events.asSharedFlow()
 
     private val _state = MutableStateFlow(ConnectionState.DISCONNECTED)
-    val state: StateFlow<ConnectionState> = _state.asStateFlow()
+    override val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
     /** 电量百分比 (0-100)；null 表示未连接或尚未查询 */
     private val _batteryLevel = MutableStateFlow<Int?>(null)
-    val batteryLevel: StateFlow<Int?> = _batteryLevel.asStateFlow()
+    override val batteryLevel: StateFlow<Int?> = _batteryLevel.asStateFlow()
 
     /** 内存日志缓冲，UI 可订阅实时显示 */
     private val _logLines = MutableSharedFlow<String>(replay = 200, extraBufferCapacity = 100)
-    val logLines: SharedFlow<String> = _logLines.asSharedFlow()
+    override val logLines: SharedFlow<String> = _logLines.asSharedFlow()
 
     private fun log(msg: String) {
         Log.d(TAG, msg)
@@ -96,7 +98,16 @@ class Z30Client(
      * 找到 Wi-Fi 类型的 Network 并绑定 socket，
      * 解决 Android “智能网络切换” 把流量走移动数据的问题。
      */
-    private fun bindSocketToWifi(socket: Socket) {
+    @Volatile private var commandNetwork: Network? = null
+
+    internal fun wifiStatus(): String = runCatching {
+        val network = commandNetwork ?: return "Wi-Fi 未明确绑定，无法确认链路"
+        val info = cm.getNetworkCapabilities(network)?.transportInfo as? android.net.wifi.WifiInfo
+            ?: return "系统未提供 Wi-Fi 链路信息"
+        wifiLink(info.rssi, info.frequency, info.rxLinkSpeedMbps, info.txLinkSpeedMbps, info.linkSpeed)
+    }.getOrDefault("Wi-Fi 链路信息不可用")
+
+    private fun bindSocketToWifi(socket: Socket): Network? {
         val wifiNetwork = findWifiNetwork()
         if (wifiNetwork != null) {
             wifiNetwork.bindSocket(socket)
@@ -104,6 +115,7 @@ class Z30Client(
         } else {
             log("⚠ 未找到 Wi-Fi 网络，将使用默认路由")
         }
+        return wifiNetwork
     }
 
     private fun findWifiNetwork(): Network? {
@@ -125,12 +137,12 @@ class Z30Client(
         return null
     }
 
-    var cameraName: String = ""
+    override var cameraName: String = ""
         private set
 
     // ───────────────────────────────────────── 连接生命周期
 
-    suspend fun connect(): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun connect(): Boolean = withContext(Dispatchers.IO) {
         _state.value = ConnectionState.CONNECTING
         log("========== 开始连接 ==========")
         log("目标: $host:$port  设备名: $deviceName")
@@ -150,9 +162,10 @@ class Z30Client(
             // 1. 命令通道 socket
             log("[1/4] 连接命令通道 socket → $host:$port ...")
             val cs = Socket()
-            bindSocketToWifi(cs)
+            commandNetwork = bindSocketToWifi(cs)
             cs.connect(InetSocketAddress(host, port), 5000)
             cs.soTimeout = 30000
+            cs.tcpNoDelay = true
             cmdSocket = cs
             log("[1/4] ✓ 命令通道已连接 (本地=${cs.localAddress.hostAddress}:${cs.localPort})")
 
@@ -204,6 +217,9 @@ class Z30Client(
                 throw PtpException("OpenSession failed: 0x${r.code.toString(16)}")
             }
 
+            lastProbe = 0L
+            lastReply = 0L
+            probeFailure = ""
             alive = true
             probeJob = scope.launch { probeLoop() }
             eventJob = scope.launch { eventLoop() }
@@ -211,6 +227,7 @@ class Z30Client(
             // 连接成功后立即刷一次电量；失败也不阻塞连接成功流程
             runCatching { _batteryLevel.value = getBatteryLevel() }
             // 之后每 30 秒刷一次电量，跟 probe 错峰
+            if (cmdSocket !== cs) throw PtpException("Wi-Fi 会话已断开")
             batteryJob = scope.launch { batteryLoop() }
             log("========== 连接成功 ==========")
             true
@@ -223,7 +240,7 @@ class Z30Client(
         }
     }
 
-    fun disconnect() {
+    override fun disconnect() {
         alive = false
         _batteryLevel.value = null
         scope.launch {
@@ -241,6 +258,7 @@ class Z30Client(
         runCatching { cmdSocket?.close() }
         runCatching { evtSocket?.close() }
         cmdSocket = null
+        commandNetwork = null
         evtSocket = null
         _state.value = ConnectionState.DISCONNECTED
     }
@@ -253,57 +271,90 @@ class Z30Client(
         opCode: Int,
         params: IntArray = IntArray(0),
         timeoutMs: Int = 30_000,
-        hasData: Boolean = true
+        hasData: Boolean = true,
+        expected: Socket? = null,
+        outgoing: ByteArray? = null,
+        progress: ((Int, Int) -> Unit)? = null
     ): CmdResult {
-        log("cmd(0x${opCode.toString(16)}) 等待锁...")
+        if (com.ikunbridge.app.BuildConfig.USB_DIAGNOSTIC &&
+            (opCode == PtpIp.OP_SetDevicePropValue || opCode == PtpIp.OP_DeleteObject))
+            throw PtpException("诊断版已禁用写属性和删除")
+        if (!PtpIp.isLiveFrame(opCode)) log("cmd(0x${opCode.toString(16)}) 等待锁...")
         return cmdMutex.withLock {
-        val s = cmdSocket ?: throw PtpException("not connected")
-        log("cmd(0x${opCode.toString(16)}) 已获取锁，发送中...")
-        transactionId++
-        val tid = transactionId
-        val phase = if (hasData) 2 else 1
-        val limited = params.take(5)
+            val s = cmdSocket ?: throw PtpException("not connected")
+            if (expected != null && expected !== s) throw PtpException("Wi-Fi 会话已更换")
+            if (outgoing != null) require(opCode == PtpIp.OP_SetDevicePropValue && params.size == 1)
+            if (!PtpIp.isLiveFrame(opCode)) log("cmd(0x${opCode.toString(16)}) 已获取锁，发送中...")
+            transactionId++
+            val tid = transactionId
+            val phase = if (hasData || outgoing != null) 2 else 1
+            val limited = params.take(5)
 
-        val req = ByteBuffer.allocate(10 + limited.size * 4)
-            .order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(phase)
-            .putShort(opCode.toShort())
-            .putInt(tid)
-        limited.forEach { req.putInt(it) }
-        sendPacket(s, PtpIp.PKT_OP_REQ, req.array())
+            val req = ByteBuffer.allocate(10 + limited.size * 4)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(phase)
+                .putShort(opCode.toShort())
+                .putInt(tid)
+            limited.forEach { req.putInt(it) }
+            try {
+                sendPacket(s, PtpIp.PKT_OP_REQ, req.array())
+                if (outgoing != null) WifiTransfer.sendValue(tid, outgoing) { type, data ->
+                    sendPacket(s, type, data)
+                }
+                var total = 0
 
-        s.soTimeout = timeoutMs
-        val acc = ByteArrayOutputStream()
-        var rc = -1
-        var rp: List<Int> = emptyList()
+                s.soTimeout = timeoutMs
+                val acc = ByteArrayOutputStream()
+                var rc = -1
+                var rp: List<Int> = emptyList()
 
-        while (true) {
-            val (type, pl) = recvPacket(s, timeoutMs)
-            when (type) {
-                PtpIp.PKT_OP_RESP -> {
-                    rc = leShort(pl, 0)
-                    val ps = mutableListOf<Int>()
-                    var i = 6
-                    while (i + 4 <= pl.size) {
-                        ps.add(leInt(pl, i))
-                        i += 4
+                while (true) {
+                    val (type, pl) = recvPacket(s, timeoutMs)
+                    WifiTransfer.checkTransaction(type, pl, tid)
+                    when (type) {
+                        PtpIp.PKT_OP_RESP -> {
+                            rc = leShort(pl, 0)
+                            val ps = mutableListOf<Int>()
+                            var i = 6
+                            while (i + 4 <= pl.size) {
+                                ps.add(leInt(pl, i))
+                                i += 4
+                            }
+                            rp = ps
+                            break
+                        }
+                        PtpIp.PKT_START_DATA -> {
+                            acc.reset()
+                            if (pl.size >= 12 && leInt(pl, 8) == 0) total = leInt(pl, 4)
+                        }
+                        PtpIp.PKT_DATA, PtpIp.PKT_END_DATA -> {
+                            if (pl.size > 4) acc.write(pl, 4, pl.size - 4)
+                            if (total > 0) progress?.invoke(acc.size(), total)
+                        }
+                        else -> throw PtpException("意外的 Wi-Fi 命令响应 $type")
                     }
-                    rp = ps
-                    break
                 }
-                PtpIp.PKT_START_DATA -> acc.reset()
-                PtpIp.PKT_DATA, PtpIp.PKT_END_DATA -> {
-                    if (pl.size > 4) acc.write(pl, 4, pl.size - 4)
-                }
-                else -> break
+                if (!PtpIp.isLiveFrame(opCode)) log("cmd(0x${opCode.toString(16)}) 完成: rc=0x${rc.toString(16)}, data=${acc.size()} bytes")
+                CmdResult(rc, rp, acc.toByteArray())
+            } catch (e: Exception) {
+                // A delayed response must never be consumed by a subsequent shutter or write.
+                invalidate(s)
+                throw e
             }
         }
-        log("cmd(0x${opCode.toString(16)}) 完成: rc=0x${rc.toString(16)}, data=${acc.size()} bytes")
-        CmdResult(rc, rp, acc.toByteArray())
-    }
     }
 
     // ───────────────────────────────────────── 后台循环
+
+    @Volatile private var lastProbe = 0L
+    @Volatile private var lastReply = 0L
+    @Volatile private var probeFailure = ""
+
+    internal fun heartbeat(): String {
+        val now = android.os.SystemClock.elapsedRealtime()
+        fun age(time: Long) = if (time == 0L) "暂无" else "${(now - time) / 1000}s 前"
+        return "Wi-Fi 心跳 · 发送 ${age(lastProbe)} · 回应 ${age(lastReply)}$probeFailure"
+    }
 
     private suspend fun probeLoop() {
         while (alive) {
@@ -311,9 +362,14 @@ class Z30Client(
             if (!alive) break
             try {
                 sendEventMutex.withLock {
-                    evtSocket?.let { sendPacket(it, PtpIp.PKT_PROBE_REQ) }
+                    evtSocket?.let {
+                        sendPacket(it, PtpIp.PKT_PROBE_REQ)
+                        lastProbe = android.os.SystemClock.elapsedRealtime()
+                    }
                 }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (alive) probeFailure = " · 发送失败 ${e.javaClass.simpleName}"
                 break
             }
         }
@@ -345,7 +401,8 @@ class Z30Client(
                     }
                     _events.tryEmit(PtpEvent(code, tid, params))
                 }
-                // PKT_PROBE_RESP (14) 静默忽略
+                if (type == PtpIp.PKT_PROBE_RESP && evtSocket === s)
+                    lastReply = android.os.SystemClock.elapsedRealtime()
             } catch (e: SocketTimeoutException) {
                 continue
             } catch (e: Exception) {
@@ -360,7 +417,7 @@ class Z30Client(
 
     // ───────────────────────────────────────── 公开 API
 
-    suspend fun getStorageIds(): List<Int> {
+    override suspend fun getStorageIds(): List<Int> {
         log("getStorageIds() 开始")
         val r = cmd(PtpIp.OP_GetStorageIDs)
         val ids = if (r.code == PtpIp.RC_OK) parseUInt32Array(r.data) else emptyList()
@@ -368,7 +425,7 @@ class Z30Client(
         return ids
     }
 
-    suspend fun getStorageInfo(sid: Int): StorageInfo? {
+    override suspend fun getStorageInfo(sid: Int): StorageInfo? {
         val r = cmd(PtpIp.OP_GetStorageInfo, intArrayOf(sid))
         if (r.code != PtpIp.RC_OK || r.data.size < 26) return null
         val buf = ByteBuffer.wrap(r.data).order(ByteOrder.LITTLE_ENDIAN)
@@ -380,7 +437,7 @@ class Z30Client(
         )
     }
 
-    suspend fun getHandles(fmt: Int = 0, assoc: Int = 0): List<Int> {
+    override suspend fun getHandles(fmt: Int, assoc: Int): List<Int> {
         log("getHandles(fmt=0x${fmt.toString(16)}) 开始")
         val r = cmd(PtpIp.OP_GetObjectHandles, intArrayOf(-1, fmt, assoc))
         val handles = if (r.code == PtpIp.RC_OK) parseUInt32Array(r.data) else emptyList()
@@ -388,7 +445,7 @@ class Z30Client(
         return handles
     }
 
-    suspend fun getInfo(handle: Int): ObjectInfo? {
+    override suspend fun getInfo(handle: Int): ObjectInfo? {
         val r = cmd(PtpIp.OP_GetObjectInfo, intArrayOf(handle))
         if (r.code != PtpIp.RC_OK || r.data.size < 53) return null
         val d = r.data
@@ -434,27 +491,203 @@ class Z30Client(
         return ts
     }
 
-    suspend fun getThumb(handle: Int): ByteArray? {
+    internal fun wifiControls(): MonitorControls? {
+        val socket = cmdSocket ?: return null
+        suspend fun descriptor(id: Int): ByteArray = withContext(Dispatchers.IO) {
+            val r = cmd(PtpIp.OP_GetDevicePropDesc, intArrayOf(id), 5000, expected = socket)
+            if (r.code != PtpIp.RC_OK) throw PtpException("读取 0x${id.toString(16)} 失败 0x${r.code.toString(16)}")
+            r.data
+        }
+        suspend fun write(id: Int, bytes: ByteArray): Int = withContext(Dispatchers.IO) {
+            cmd(PtpIp.OP_SetDevicePropValue, intArrayOf(id), 5000, expected = socket, outgoing = bytes).code
+        }
+        suspend fun control(op: Int, args: IntArray, timeout: Int): Int =
+            cmd(op, args, timeout, hasData = false, expected = socket).code
+
+        return MonitorControls(this, exposureReader = {
+            checkedExposure({ it.parse(descriptor(it.id)) }) { setting, value ->
+                write(setting.prop.id, setting.valueBytes(value))
+            }
+        }, liveBoost = {
+            LiveBoost(descriptor = ::descriptor) { id, value -> write(id, LiveBoost.valueBytes(id, value)) }
+        }, focus = { point ->
+            runFocus(point) { op, args -> control(op, args, 3000) }
+        }, jpegSnapshot = {
+            val r = cmd(PtpIp.OP_GetObjectHandles, intArrayOf(-1, PtpIp.FMT_JPEG, 0), 5000, expected = socket)
+            if (r.code == PtpIp.RC_OK && r.data.size >= 4 &&
+                4L + 4L * leInt(r.data, 0) == r.data.size.toLong()) parseUInt32Array(r.data).toSet()
+            else null
+        }, captureCard = { releaseToCard(::control) }, lens = LensControl({ prop ->
+            cmd(PtpIp.OP_GetDevicePropValue, intArrayOf(prop), 5000,
+                expected = socket).takeIf { it.code == PtpIp.RC_OK }?.data
+        }, ::control))
+    }
+
+    override suspend fun liveProperties(): String = LiveProperties.probe { op, prop ->
+        val r = cmd(op, intArrayOf(prop), timeoutMs = 5000)
+        r.code to r.data
+    }
+
+    override suspend fun startLiveView(): Int =
+        cmd(PtpIp.OP_NikonStartLiveView, timeoutMs = 5000, hasData = false).code
+
+    override suspend fun endLiveView(): Int =
+        cmd(PtpIp.OP_NikonEndLiveView, timeoutMs = 5000, hasData = false).code
+
+    private fun invalidate(s: Socket) {
+        if (cmdSocket === s) {
+            alive = false
+            probeJob?.cancel()
+            eventJob?.cancel()
+            batteryJob?.cancel()
+            _batteryLevel.value = null
+            cleanup()
+            _state.value = ConnectionState.ERROR
+        }
+    }
+
+    private fun frameOp(extended: Boolean) =
+        if (extended) PtpIp.OP_NikonGetLiveViewImageEx else PtpIp.OP_NikonGetLiveViewImage
+
+    override suspend fun liveFrame(extended: Boolean): LiveFrame {
+        val queuedAt = System.nanoTime()
+        return cmdMutex.withLock {
+            val waitNs = System.nanoTime() - queuedAt
+            val s = cmdSocket ?: throw PtpException("Wi-Fi 已断开")
+            try {
+                if (s.soTimeout != 5000) s.soTimeout = 5000
+                WifiFrames(s.getInputStream(), s.getOutputStream()).fetch(frameOp(extended), ++transactionId)
+                    .also { it.lockNs = waitNs }
+            } catch (e: Exception) {
+                invalidate(s)
+                throw e
+            }
+        }
+    }
+
+    // Only called between frames by the monitor producer. No camera properties are written.
+    private suspend fun originalCandidate(socket: Socket): Pair<Int, Int>? {
+        val handles = cmd(PtpIp.OP_GetObjectHandles, intArrayOf(-1, PtpIp.FMT_JPEG, 0),
+            timeoutMs = 10000, expected = socket)
+        if (handles.code != PtpIp.RC_OK) return null
+        for (handle in parseUInt32Array(handles.data).takeLast(6).asReversed()) {
+            val info = cmd(PtpIp.OP_GetObjectInfo, intArrayOf(handle), 5000, expected = socket)
+            if (info.code != PtpIp.RC_OK || info.data.size < 12 || leShort(info.data, 4) != PtpIp.FMT_JPEG) continue
+            val size = leInt(info.data, 8)
+            if (size in 1..WifiFrames.MAX_ORIGINAL) return handle to size
+        }
+        return null
+    }
+
+    internal suspend fun testFrames(extended: Boolean, trial: WifiTrial, progress: (Int) -> Unit): String {
+        val socket = cmdSocket ?: throw PtpException("Wi-Fi 已断开")
+        val candidate = if (trial == WifiTrial.ORIGINAL) originalCandidate(socket) else null
+        return cmdMutex.withLock {
+            if (socket !== cmdSocket) throw PtpException("Wi-Fi 会话已更换")
+            runTrial(socket, extended, trial, candidate, progress)
+        }
+    }
+
+    private suspend fun runTrial(s: Socket, extended: Boolean, trial: WifiTrial,
+                                 candidate: Pair<Int, Int>?, progress: (Int) -> Unit): String {
+        val original = s.tcpNoDelay
+        val lines = mutableListOf(wifiStatus(), "RCVBUF ${s.receiveBufferSize / 1024} KiB · NODELAY $original")
+        val wire = WifiFrames(s.getInputStream(), s.getOutputStream())
+        val op = frameOp(extended)
+        val dimensions = mutableMapOf<Int, String>()
+        suspend fun batch(sample: FrameSample, rounds: Int, operation: Int = op) {
+            repeat(rounds) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val tid = ++transactionId
+                try {
+                    val frame = wire.fetch(operation, tid, sample)
+                    if (operation !in dimensions) frame.jpeg()?.let { range ->
+                        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeByteArray(frame.data, range.first,
+                            range.last - range.first + 1, bounds)
+                        dimensions[operation] = "${bounds.outWidth}×${bounds.outHeight}"
+                    }
+                } catch (e: Exception) {
+                    invalidate(s)
+                    throw PtpException("事务中断，需重连 · ${e.message}", e)
+                }
+                if (sample.failure != null) return
+            }
+        }
+        return try {
+            s.soTimeout = 5000
+            if (trial == WifiTrial.MODES) {
+                val standard = FrameSample()
+                val extra = FrameSample()
+                for (ex in listOf(false, true, true, false)) {
+                    val sample = if (ex) extra else standard
+                    if (sample.failure == null) batch(sample, 8, frameOp(ex))
+                }
+                lines += standard.summary("标准 " + dimensions[frameOp(false)].orEmpty())
+                lines += extra.summary("扩展 " + dimensions[frameOp(true)].orEmpty())
+            } else if (trial == WifiTrial.ORIGINAL) {
+                val live = FrameSample()
+                batch(live, 12)
+                lines += live.summary("取景 " + dimensions[op].orEmpty())
+                if (candidate == null) {
+                    lines += "未找到可测速的 JPEG（检查卡中照片、32 MiB 上限及机身是否允许取景中读取）"
+                } else {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    try {
+                        s.soTimeout = 15000
+                        lines += wire.original(++transactionId, candidate.first, candidate.second, progress)
+                    } catch (e: Exception) {
+                        invalidate(s)
+                        throw PtpException("原图测速中断，需重连 · ${e.message}", e)
+                    }
+                }
+            } else {
+                val off = FrameSample()
+                val on = FrameSample()
+                for (flag in listOf(false, true, true, false)) {
+                    s.tcpNoDelay = flag
+                    batch(if (flag) on else off, 6)
+                    if (on.failure != null || off.failure != null) break
+                }
+                lines += off.summary("NODELAY 关")
+                lines += on.summary("NODELAY 开")
+                if (s.receiveBufferSize < 1024 * 1024 && off.failure == null && on.failure == null) {
+                    s.tcpNoDelay = true
+                    runCatching { s.receiveBufferSize = 1024 * 1024 }
+                    val large = FrameSample()
+                    batch(large, 12)
+                    lines += large.summary("NODELAY 开 · RCVBUF ${s.receiveBufferSize / 1024} KiB")
+                } else lines += "跳过扩容"
+            }
+            lines.joinToString("\n")
+        } finally {
+            if (!s.isClosed) s.tcpNoDelay = original
+        }
+    }
+
+    override suspend fun getThumb(handle: Int): ByteArray? {
         val r = cmd(PtpIp.OP_GetThumb, intArrayOf(handle))
         return if (r.code == PtpIp.RC_OK) r.data else null
     }
 
-    suspend fun getLargeThumb(handle: Int): ByteArray? {
+    override suspend fun getLargeThumb(handle: Int): ByteArray? {
         val r = cmd(PtpIp.OP_NikonGetLargeThumb, intArrayOf(handle))
         return if (r.code == PtpIp.RC_OK) r.data else null
     }
 
-    suspend fun getLssImage(handle: Int, size: Int = PtpIp.LSS_FULL_HD): ByteArray? {
+    override suspend fun getLssImage(handle: Int, size: Int): ByteArray? {
         val r = cmd(PtpIp.OP_NikonGetLssImage, intArrayOf(handle, size, 0))
         return if (r.code == PtpIp.RC_OK) r.data else null
     }
 
-    suspend fun getObject(handle: Int): ByteArray? {
-        val r = cmd(PtpIp.OP_GetObject, intArrayOf(handle), timeoutMs = 300_000)
+    override suspend fun getObject(handle: Int): ByteArray? = getObject(handle, null)
+
+    override suspend fun getObject(handle: Int, progress: ((Int, Int) -> Unit)?): ByteArray? {
+        val r = cmd(PtpIp.OP_GetObject, intArrayOf(handle), timeoutMs = 300_000, progress = progress)
         return if (r.code == PtpIp.RC_OK) r.data else null
     }
 
-    suspend fun downloadObject(handle: Int, dest: File): Boolean {
+    override suspend fun downloadObject(handle: Int, dest: File): Boolean {
         val r = cmd(PtpIp.OP_GetObject, intArrayOf(handle), timeoutMs = 300_000)
         if (r.code != PtpIp.RC_OK) return false
         dest.parentFile?.mkdirs()
@@ -464,7 +697,7 @@ class Z30Client(
 
     // ───────────────────────────────────────── 部分对象 / 删除 / 快门数
 
-    suspend fun getPartialObject(handle: Int, offset: Int, maxBytes: Int): ByteArray? {
+    override suspend fun getPartialObject(handle: Int, offset: Int, maxBytes: Int): ByteArray? {
         val r = cmd(
             PtpIp.OP_GetPartialObject,
             intArrayOf(handle, offset, maxBytes),
@@ -473,7 +706,7 @@ class Z30Client(
         return if (r.code == PtpIp.RC_OK) r.data else null
     }
 
-    suspend fun deleteObject(handle: Int): Boolean {
+    override suspend fun deleteObject(handle: Int): Boolean {
         val r = cmd(PtpIp.OP_DeleteObject, intArrayOf(handle, 0))
         return r.code == PtpIp.RC_OK
     }
@@ -482,7 +715,7 @@ class Z30Client(
      * 查询总快门数：取最新 JPEG → 部分下载 256KB → 解析 MakerNote。
      * 只读，不修改相机上的照片。
      */
-    suspend fun getShutterCount(): ShutterCountResult? {
+    override suspend fun getShutterCount(): ShutterCountResult? {
         val handles = getHandles(fmt = PtpIp.FMT_JPEG)
         if (handles.isEmpty()) return null
         val h = handles.last()
@@ -496,12 +729,12 @@ class Z30Client(
 
     // ───────────────────────────────────────── 状态查询（电量等）
 
-    suspend fun getDevicePropValue(propCode: Int): ByteArray? {
+    override suspend fun getDevicePropValue(propCode: Int): ByteArray? {
         val r = cmd(PtpIp.OP_GetDevicePropValue, intArrayOf(propCode))
         return if (r.code == PtpIp.RC_OK) r.data else null
     }
 
-    suspend fun getBatteryLevel(): Int? {
+    override suspend fun getBatteryLevel(): Int? {
         val d = getDevicePropValue(PtpIp.DPC_BatteryLevel) ?: return null
         if (d.isEmpty()) return null
         return d[0].toInt() and 0xFF

@@ -1,5 +1,8 @@
 package com.ikunbridge.app.ui.connection
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -11,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +45,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,9 +66,13 @@ fun ConnectionScreen(
     viewModel: ConnectionViewModel = viewModel()
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
+    val usbVm: UsbConnectionViewModel = viewModel()
+    val usbUi by usbVm.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(ui.connection) {
-        if (ui.connection == ConnectionState.CONNECTED) {
+    val active by viewModel.activeClient.collectAsStateWithLifecycle()
+    val connection by active.state.collectAsStateWithLifecycle()
+    LaunchedEffect(active, connection) {
+        if (active.state.value == ConnectionState.CONNECTED) {
             onConnected()
         }
     }
@@ -100,9 +111,12 @@ fun ConnectionScreen(
             if (ui.logLines.isNotEmpty()) {
                 LogCard(
                     lines = ui.logLines,
+                    onClear = viewModel::clearLogs,
                     modifier = Modifier.weight(1f)
                 )
             }
+
+            UsbSection(ui = usbUi, onConnect = usbVm::connect, onDisconnect = usbVm::disconnect, onClearLogs = usbVm::clearLogs)
         }
     }
 }
@@ -267,7 +281,7 @@ private fun ActionButton(
 private fun HintText(state: ConnectionState) {
     val text = when (state) {
         ConnectionState.DISCONNECTED ->
-            "请先在相机上启用 Wi-Fi，并把手机连接到相机的 Wi-Fi 热点（默认 192.168.1.1）"
+            "Wi-Fi 模式：先连相机热点 (192.168.1.1)；OTG 模式：插入数据线并允许访问相机，未自动连接时可在下方重试"
         ConnectionState.CONNECTING ->
             "正在与相机进行 PTP/IP 握手..."
         ConnectionState.CONNECTED ->
@@ -283,8 +297,10 @@ private fun HintText(state: ConnectionState) {
 }
 
 @Composable
-private fun LogCard(lines: List<String>, modifier: Modifier = Modifier) {
+private fun LogCard(lines: List<String>, onClear: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     val listState = rememberLazyListState()
+    val cs = MaterialTheme.colorScheme
 
     LaunchedEffect(lines.size) {
         if (lines.isNotEmpty()) {
@@ -296,16 +312,32 @@ private fun LogCard(lines: List<String>, modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+            containerColor = cs.surfaceContainerHighest
         )
     ) {
         Column(modifier = Modifier.padding(12.dp).fillMaxSize()) {
-            Text(
-                text = "连接日志",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "连接日志",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.primary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("IkunBridge", lines.joinToString("\n")))
+                    }) {
+                        Text("复制", style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(onClick = onClear) {
+                        Text("清除", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -313,14 +345,60 @@ private fun LogCard(lines: List<String>, modifier: Modifier = Modifier) {
                     .weight(1f)
             ) {
                 items(lines) { line ->
+                    val lineColor = when {
+                        line.contains("✗") || line.contains("失败") || line.contains("ERROR") -> cs.error
+                        line.contains("✓") -> Color(0xFF2E7D32)
+                        line.contains("⚠") || line.contains("超时") -> Color(0xFFE65100)
+                        else -> cs.onSurface
+                    }
                     Text(
                         text = line,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace
+                        ),
+                        color = lineColor,
                         modifier = Modifier.padding(vertical = 1.dp)
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun UsbSection(
+    ui: UsbConnectionUiState,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onClearLogs: () -> Unit
+) {
+    Spacer(Modifier.height(12.dp))
+    Text(
+        text = "USB 直连相机（OTG）",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary
+    )
+
+    StatusCard(
+        ui = ConnectionUiState(
+            connection = ui.connection,
+            cameraName = ui.cameraName,
+            errorMessage = ui.errorMessage,
+            logLines = ui.logLines,
+            batteryLevel = ui.batteryLevel
+        )
+    )
+
+    Spacer(Modifier.height(8.dp))
+
+    ActionButton(
+        state = ui.connection,
+        onConnect = onConnect,
+        onDisconnect = onDisconnect
+    )
+
+    if (ui.logLines.isNotEmpty()) {
+        LogCard(lines = ui.logLines, onClear = onClearLogs)
     }
 }

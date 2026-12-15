@@ -24,7 +24,9 @@ import java.util.Locale
  */
 class ConnectionViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val client = (application as IkunBridgeApp).cameraClient
+    private val app = application as IkunBridgeApp
+    private val client = app.cameraClient
+    val activeClient = app.activeClient
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     private val _logLines = MutableStateFlow<List<String>>(emptyList())
@@ -58,7 +60,7 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         _errorMessage.value = null
         viewModelScope.launch {
             try {
-                client.connect()
+                if (client.connect()) app.switchToWifi()
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: e.javaClass.simpleName
             }
@@ -68,6 +70,10 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
     fun disconnect() {
         client.disconnect()
         _errorMessage.value = null
+    }
+
+    fun clearLogs() {
+        _logLines.value = emptyList()
     }
 
     override fun onCleared() {

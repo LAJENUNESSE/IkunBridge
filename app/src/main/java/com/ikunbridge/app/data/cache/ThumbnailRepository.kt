@@ -5,7 +5,8 @@ import android.util.Log
 import android.util.LruCache
 import androidx.exifinterface.media.ExifInterface
 import com.ikunbridge.app.data.db.PhotoMetaDao
-import com.ikunbridge.app.ptp.Z30Client
+import com.ikunbridge.app.ptp.CameraClient
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -22,11 +23,11 @@ import java.util.TimeZone
  *
  * key 用 (filename, sizeBytes) 组合，不用 handle —— handle 在相机重启/换卡后会重排。
  *
- * 0x2010 NO_THUMBNAIL_PRESENT 由 [Z30Client.getThumb] 自然返回 null，调用方收到 null 即用占位图。
+ * 0x2010 NO_THUMBNAIL_PRESENT 由 [CameraClient.getThumb] 自然返回 null，调用方收到 null 即用占位图。
  */
 class ThumbnailRepository(
     context: Context,
-    private val client: Z30Client,
+    private val clientFlow: StateFlow<CameraClient>,
     private val dao: PhotoMetaDao,
     private val scope: CoroutineScope
 ) {
@@ -41,7 +42,7 @@ class ThumbnailRepository(
         withContext(Dispatchers.IO) {
             if (filename.isBlank() || sizeBytes <= 0) {
                 // 不够 key 用，直接走 PTP，不落缓存（避免 ".jpg" / "_0.jpg" 这种垃圾文件）
-                return@withContext client.getThumb(handle)
+                return@withContext clientFlow.value.getThumb(handle)
             }
             val key = cacheKey(filename, sizeBytes)
 
@@ -55,7 +56,7 @@ class ThumbnailRepository(
                 }
             }
 
-            val fetched = client.getThumb(handle) ?: return@withContext null
+            val fetched = clientFlow.value.getThumb(handle) ?: return@withContext null
             if (fetched.isEmpty()) return@withContext null
 
             // 网络字节立即 L1.put 让上层早 decode；落盘 / Room 写 / EXIF 解析转异步 fire-and-forget。

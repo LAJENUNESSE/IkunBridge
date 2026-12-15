@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Nikon Z30: VID=0x04B0 PID=0x0452 -->
+    <usb-device vendor-id="1200" product-id="1106" />
+</resources>

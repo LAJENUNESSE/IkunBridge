@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -66,6 +65,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -83,8 +86,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.ikunbridge.app.navigation.LocalNavAnimatedContentScope
-import com.ikunbridge.app.navigation.LocalSharedTransitionScope
 import com.ikunbridge.app.ui.theme.Motion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -103,6 +104,8 @@ fun GalleryScreen(
     viewModel: GalleryViewModel = viewModel()
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
+    var monitoring by rememberSaveable { mutableStateOf(false) }
+    if (monitoring) MonitorDialog { monitoring = false }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     // 首次加载 staggered 动画状态:rememberSaveable 保住进程重建后不重做
@@ -206,6 +209,10 @@ fun GalleryScreen(
                             }
                         },
                         actions = {
+                            TextButton(
+                                enabled = ui.downloadingText.isBlank() && viewModel.isConnected,
+                                onClick = { monitoring = true }
+                            ) { Text("监看") }
                             IconButton(onClick = { viewModel.loadGallery() }) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "刷新")
                             }
@@ -361,48 +368,46 @@ private fun PhotoGrid(
     onZoomIn: () -> Unit,
     onZoomOut: () -> Unit
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            // 参考小米相册:onScale 期间只累计 scaleFactor,onScaleEnd(两指松开)才执行列数变化。
-            // 一次完整缩放手势 = 0 或 1 次列数变化,避免持续手指移动触发多次重排。
-            // Initial pass 父节点先收到事件;2 指出现时 consume,阻断 LazyGrid 同时滚动。
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    var baseDistance = 0f
-                    var lastRatio = 1f
-                    var inGesture = false
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val pressed = event.changes.filter { it.pressed }
-                        if (pressed.size >= 2) {
-                            event.changes.forEach { it.consume() }
-                            val a = pressed[0].position
-                            val b = pressed[1].position
-                            val dx = a.x - b.x
-                            val dy = a.y - b.y
-                            val dist = sqrt(dx * dx + dy * dy)
-                            if (!inGesture) {
-                                inGesture = true
-                                baseDistance = dist
-                                lastRatio = 1f
-                            } else if (baseDistance > 0f && dist > 0f) {
-                                lastRatio = dist / baseDistance
-                            }
-                        } else if (inGesture) {
-                            // 手势结束:用最终 ratio 决定方向。阈值 ±25%(类似双击+一次档位)
-                            when {
-                                lastRatio > 1.25f -> onZoomIn()
-                                lastRatio < 0.8f -> onZoomOut()
-                            }
-                            inGesture = false
-                            baseDistance = 0f
-                            lastRatio = 1f
+    val zoomIn by rememberUpdatedState(onZoomIn)
+    val zoomOut by rememberUpdatedState(onZoomOut)
+    var pinch by remember { mutableStateOf(1f) }
+    var pivot by remember { mutableStateOf(TransformOrigin.Center) }
+    val feedback by animateFloatAsState(pinch, tween(if (pinch == 1f) 140 else 35), label = "gridPinch")
+    val grid = rememberLazyGridState()
+    Box(Modifier.fillMaxSize().clipToBounds().pointerInput(Unit) {
+        awaitPointerEventScope {
+            var start = 0f
+            var ratio = 1f
+            var finishing = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val fingers = event.changes.filter { it.pressed }
+                if (fingers.size >= 2 && !finishing) {
+                    val a = fingers[0].position
+                    val b = fingers[1].position
+                    val distance = (a - b).getDistance()
+                    if (start == 0f) {
+                        start = distance.coerceAtLeast(1f)
+                        pivot = TransformOrigin((a.x+b.x)/(2*size.width), (a.y+b.y)/(2*size.height))
+                    }
+                    ratio = distance / start
+                    pinch = (1f + (ratio - 1f)*.25f).coerceIn(.94f, 1.08f)
+                    event.changes.forEach { it.consume() }
+                } else if (start > 0f || finishing) {
+                    event.changes.forEach { it.consume() }
+                    if (!finishing) {
+                        when {
+                            ratio > 1.25f -> zoomIn()
+                            ratio < .8f -> zoomOut()
                         }
                     }
+                    pinch = 1f
+                    start = 0f
+                    finishing = fingers.isNotEmpty()
                 }
             }
-    ) {
+        }
+    }) {
         // 按日期分组（photos 已由 DAO 按 exif_time DESC, first_seen_at DESC 排序）
         val grouped = remember(photos) { groupByDate(photos) }
         // 全局 index：用于首次加载 staggered 动画的延迟计算
@@ -411,36 +416,44 @@ private fun PhotoGrid(
             photos.forEachIndexed { idx, p -> map[p.handle] = idx }
             map
         }
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(columnCount),
-            contentPadding = PaddingValues(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            grouped.forEach { (label, group) ->
-                item(span = { GridItemSpan(maxLineSpan) }, key = "header-$label") {
-                    DateHeader(
-                        label = label,
-                        modifier = Modifier.animateItem(
-                            placementSpec = tween(durationMillis = Motion.Standard, easing = Motion.Emphasized)
+        // Keep the outgoing layout frozen. Only the current layout owns the scroll state.
+        Crossfade(columnCount, Modifier.fillMaxSize().graphicsLayer {
+            transformOrigin = pivot
+            scaleX = feedback
+            scaleY = feedback
+        }, animationSpec = tween(145), label = "gridDensity") { columns ->
+            val layoutState = if (columnCount == columns) grid else remember {
+                androidx.compose.foundation.lazy.grid.LazyGridState(grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset)
+            }
+            LazyVerticalGrid(
+                state = layoutState,
+                userScrollEnabled = columns == columnCount,
+                columns = GridCells.Fixed(columns),
+                contentPadding = PaddingValues(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                grouped.forEach { (label, group) ->
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "header-$label") {
+                        DateHeader(
+                            label = label,
+                            modifier = Modifier
                         )
-                    )
-                }
-                items(group, key = { it.handle }) { photo ->
-                    val idx = handleToIndex[photo.handle] ?: 0
-                    val needsStagger = !hasAnimatedFirstLoad && idx < 16
-                    PhotoThumbnail(
-                        photo = photo,
-                        selected = photo.handle in selectedHandles,
-                        selectionMode = selectionMode,
-                        onClick = { onPhotoClick(photo.handle) },
-                        onLongClick = { onPhotoLongClick(photo.handle) },
-                        modifier = Modifier.animateItem(
-                            placementSpec = tween(durationMillis = Motion.Standard, easing = Motion.Emphasized)
-                        ),
-                        initialVisible = !needsStagger,
-                        staggeredDelayMs = if (needsStagger) idx * 60L else 0L
-                    )
+                    }
+                    items(group, key = { it.handle }) { photo ->
+                        val idx = handleToIndex[photo.handle] ?: 0
+                        val needsStagger = !hasAnimatedFirstLoad && idx < 16
+                        PhotoThumbnail(
+                            photo = photo,
+                            selected = photo.handle in selectedHandles,
+                            selectionMode = selectionMode,
+                            onClick = { onPhotoClick(photo.handle) },
+                            onLongClick = { onPhotoLongClick(photo.handle) },
+                            modifier = Modifier,
+                            initialVisible = !needsStagger,
+                            staggeredDelayMs = if (needsStagger) idx * 60L else 0L
+                        )
+                    }
                 }
             }
         }
@@ -495,7 +508,7 @@ private fun DateHeader(label: String, modifier: Modifier = Modifier) {
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PhotoThumbnail(
     photo: PhotoItem,
@@ -507,18 +520,6 @@ private fun PhotoThumbnail(
     initialVisible: Boolean = true,
     staggeredDelayMs: Long = 0L
 ) {
-    // 共享元素 modifier:从 CompositionLocal 拿 scope,构建 sharedElement modifier 应用到 Image
-    val sharedScope = LocalSharedTransitionScope.current
-    val animScope = LocalNavAnimatedContentScope.current
-    val sharedImageMod = if (sharedScope != null && animScope != null) {
-        with(sharedScope) {
-            Modifier.sharedElement(
-                sharedContentState = rememberSharedContentState(key = "photo-${photo.handle}"),
-                animatedVisibilityScope = animScope
-            )
-        }
-    } else Modifier
-
     // 常态(已过首次加载)直接渲染,跳过 graphicsLayer/animator 开销。
     // 仅首次加载的前 N 张需要 staggered 淡入,这部分单独走 StaggeredEnterWrapper。
     if (initialVisible) {
@@ -528,7 +529,6 @@ private fun PhotoThumbnail(
             selectionMode = selectionMode,
             onClick = onClick,
             onLongClick = onLongClick,
-            sharedImageMod = sharedImageMod,
             modifier = modifier
         )
     } else {
@@ -542,7 +542,6 @@ private fun PhotoThumbnail(
                 selectionMode = selectionMode,
                 onClick = onClick,
                 onLongClick = onLongClick,
-                sharedImageMod = sharedImageMod,
                 modifier = Modifier
             )
         }
@@ -584,7 +583,7 @@ private fun StaggeredEnterWrapper(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ThumbnailContent(
     photo: PhotoItem,
@@ -592,7 +591,6 @@ private fun ThumbnailContent(
     selectionMode: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    sharedImageMod: Modifier,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -607,12 +605,10 @@ private fun ThumbnailContent(
         contentAlignment = Alignment.Center
     ) {
         // 缩略图占位 → 实际位图的淡入过渡。
-        // sharedImageMod 挂在 Crossfade 外层,与 Detail 端层级对称(都是 Crossfade 接 sharedMod),
-        // 避免 morph 时两端 bounds 计算不对齐导致退出"闪一下"。
         Crossfade(
             targetState = photo.thumbnail,
             animationSpec = tween(durationMillis = Motion.Standard),
-            modifier = sharedImageMod.fillMaxSize(),
+            modifier = Modifier.fillMaxSize(),
             label = "thumbCrossfade"
         ) { bitmap ->
             if (bitmap != null) {

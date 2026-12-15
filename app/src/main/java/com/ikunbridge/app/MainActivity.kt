@@ -19,8 +19,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val app = application as IkunBridgeApp
+        val crash = app.usbCrash
+        if (crash != null) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("上次 USB 连接时应用异常退出")
+                .setMessage("已暂停自动连接。可复制诊断信息，或在 USB 直连相机区域手动重试。")
+                .setPositiveButton("复制诊断信息") { _, _ ->
+                    getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("IkunBridge USB", crash))
+                }
+                .setNegativeButton("关闭", null)
+                .show()
+        } else if (savedInstanceState == null) {
+            app.connectAttachedCamera()
+        }
         enableEdgeToEdge()
-        maybeRequestRuntimePermissions()
+        if (crash == null) maybeRequestRuntimePermissions()
         setContent {
             IkunBridgeTheme {
                 AppNavigation()
