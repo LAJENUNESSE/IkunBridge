@@ -52,7 +52,7 @@ class LiveViewSession(private val onStopError: (String) -> Unit = {}) {
         canResumeView: () -> Boolean = { false },
         onResumeAttempt: (Int) -> Unit = {},
         onMissingFrame: (suspend () -> Unit)? = null,
-        onFrameHeader: (suspend (ByteArray, Int, Boolean) -> Unit)? = null,
+        onFrameHeader: (suspend (ByteArray, Int, Boolean, Long, Long) -> Unit)? = null,
         betweenFrames: (suspend (Boolean) -> Boolean)? = null,
         display: suspend (ByteArray, IntRange) -> Boolean
     ) =
@@ -114,7 +114,7 @@ class LiveViewSession(private val onStopError: (String) -> Unit = {}) {
                                     }
                                     val sample = if (probing) null else counter.add(
                                         frame.data, range, receivedAt, receivedAt - before, frame.lockNs)
-                                    onFrameHeader?.invoke(frame.data, range.first, ex)
+                                    onFrameHeader?.invoke(frame.data, range.first, ex, before, receivedAt)
                                     pending.trySend(Packet(frame, range, ex, ms))
                                     if (probing) {
                                         if (boost != null) quality(boost.verify())

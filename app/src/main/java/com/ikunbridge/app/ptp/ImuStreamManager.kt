@@ -23,11 +23,12 @@ internal class ImuStreamManager {
     }
     fun csv()=synchronized(log){ log.toList() }.joinToString("\n",
         "kind,host_us,camera_us,seq,flags,gx,gy,gz,ax,ay,az,age_us,offset_us,rtt_us,angle,pitching,yawing\n")
-    fun header(d:ByteArray,offset:Int,ex:Boolean){
+    fun header(d:ByteArray,offset:Int,ex:Boolean,requestNs:Long,receiveNs:Long){
         if(!visible)return
         val a=ImuProtocol.level(d,offset,ex)
         level=a?.joinToString(" / "){it?.let { v -> "%.3f".format(Locale.US,v) }?:"—"}?:"未匹配帧头 ($offset)"
-        if(a!=null)record("frame,${now()},,,,,,,,,,,,,"+a.joinToString(","){it?.toString()?:""})
+        val fields=a?.joinToString(","){it?.toString()?:""} ?: ",,"
+        record("frame,${receiveNs/1000},,,,,,,,,,,,${(receiveNs-requestNs)/1000},$fields")
     }
     suspend fun poll(factory:()->suspend (Int,Int)->ByteArray){
         if(!visible)target=0
@@ -49,9 +50,10 @@ internal class ImuStreamManager {
                 rate==0 -> 3
                 else -> 2
             }
-            if(action==1){stats=Stats();active=true;record("start${rate},$start")}
+            if(action==1){stats=Stats();active=true;record("start${rate},$start"+",".repeat(15))}
             val batch=ImuProtocol.decode(call(action,if(action==1)rate else 0),action)
             val end=now()
+            if(action==3)record("stop,$end"+",".repeat(15))
             if(action==4){
                 if(batch.state==0){ stage=1;status="已停止" }
                 else { next=end+250000;status="等待恢复 · 状态 ${batch.state}" }
@@ -70,6 +72,7 @@ internal class ImuStreamManager {
             }
         }catch(e:CancellationException){throw e}
         catch(e:Exception){
+            if(active)record("stop,${now()}"+",".repeat(15))
             status="IMU 暂停 · ${e.message}"
             target=0;stage=9
             if(active)runCatching { transport?.invoke(3,0) }
@@ -77,7 +80,7 @@ internal class ImuStreamManager {
         }
     }
     suspend fun close(){
-        try { if(active) transport?.invoke(3,0) }
+        try { if(active){ record("stop,${now()}"+",".repeat(15));transport?.invoke(3,0) } }
         finally { active=false;target=0;stage=-1;transport=null;next=0;status="等待 USB 能力检测" }
     }
     fun view()=stats.view(status,stage==1,active)
@@ -106,6 +109,7 @@ internal class ImuStreamManager {
             lost=b.lost
             if(last==null && b.samples.isNotEmpty())missing=b.samples.first().seq
             clock.observe(start,end,b.us)
+            record("read,$end,${b.us}"+",".repeat(10)+"${clock.offset},${end-start},,,")
             for(s in b.samples){
                 record("imu,$end,${s.us},${s.seq},${s.flags},${s.axes.joinToString(",")},${s.age},${clock.offset},${end-start},,,")
                 val delta=last?.let { (s.seq-it.seq) and 0xffffffffL }?:1L

@@ -51,6 +51,8 @@ class ImuTest {
         m.target=200
         repeat(2){m.poll {call}}
         assertTrue(m.csv().contains(",4,1,-2,"))
+        m.header(ByteArray(384),384,false,1000000,3000000)
+        assertTrue(m.csv().trim().lines().all { it.split(",").size==17 })
         m.visible=false
         m.poll {call}
         m.close()

@@ -17,8 +17,8 @@ android {
         minSdk = 33
         targetSdk = 36
         buildConfigField("boolean", "USB_DIAGNOSTIC", (providers.gradleProperty("usbDiagnostic").orNull == "true").toString())
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -28,6 +28,14 @@ android {
     }
 
     signingConfigs {
+        System.getenv("IKUNBRIDGE_DEBUG_KEYSTORE")?.let { path ->
+            create("publishedDebug") {
+                storeFile = file(path)
+                storePassword = System.getenv("IKUNBRIDGE_DEBUG_PWD")
+                keyAlias = "ikunbridge"
+                keyPassword = storePassword
+            }
+        }
         create("release") {
             val keystorePath = System.getenv("IKUNBRIDGE_KEYSTORE")
                 ?: rootProject.file("release.keystore").absolutePath
@@ -44,6 +52,7 @@ android {
 
     buildTypes {
         release {
+            applicationIdSuffix = ".stable"
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -53,6 +62,8 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
         debug {
+            applicationIdSuffix = ".debug"
+            signingConfigs.findByName("publishedDebug")?.let { signingConfig = it }
             isMinifyEnabled = false
         }
     }

@@ -182,8 +182,8 @@ internal fun MonitorDialog(close: () -> Unit) {
                         shot?.busy?.value != true && !testing
                 }, onResumeAttempt = { rc ->
                     trials["取景中断"] = "0xA00B · 恢复请求 0x%04X · ".format(rc) + wifi?.heartbeat()
-                }, onMissingFrame = { pro?.drag?.reset(); shot?.interruptedFrame() }, onFrameHeader = { bytes, offset, extendedFrame ->
-                    imu?.header(bytes, offset, extendedFrame)
+                }, onMissingFrame = { pro?.drag?.reset(); shot?.interruptedFrame() }, onFrameHeader = { bytes, offset, extendedFrame, requestNs, receiveNs ->
+                    imu?.header(bytes, offset, extendedFrame, requestNs, receiveNs)
                     val afStart = System.nanoTime()
                     af?.frame(bytes, offset, extendedFrame)
                     val shotStart = System.nanoTime()
